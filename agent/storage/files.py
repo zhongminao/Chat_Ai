@@ -10,7 +10,6 @@ import uuid
 from pathlib import Path
 from typing import BinaryIO
 
-MAX_FILE_BYTES = 25 * 1024 * 1024
 MAX_FOLDER_BYTES = 100 * 1024 * 1024
 MAX_FOLDER_FILES = 1000
 _CHUNK_BYTES = 1024 * 1024
@@ -74,8 +73,6 @@ class FileStore:
             with path.open("xb") as output:
                 while chunk := source.read(_CHUNK_BYTES):
                     size += len(chunk)
-                    if size > MAX_FILE_BYTES:
-                        raise FileTooLarge("文件不能超过 25 MB")
                     output.write(chunk)
             if not size:
                 raise ValueError("文件不能为空")
@@ -141,8 +138,6 @@ class FileStore:
                     while chunk := source.read(_CHUNK_BYTES):
                         size += len(chunk)
                         total += len(chunk)
-                        if size > MAX_FILE_BYTES:
-                            raise FileTooLarge("单个文件不能超过 25 MB")
                         if total > MAX_FOLDER_BYTES:
                             raise FileTooLarge("文件夹不能超过 100 MB")
                         output.write(chunk)

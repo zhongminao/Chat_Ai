@@ -92,7 +92,7 @@ export type AgentEvent = EventEnvelope & (
   | { type: 'guidance.queued' | 'guidance.applied'; messageId: string; content: string; images?: ImageAsset[] }
   | { type: 'guidance.undelivered'; messageId: string }
   | { type: 'mailbox.notified'; messageIds: string[] }
-  | { type: 'mailbox.correction'; messageId: string; senderId: string }
+  | { type: 'mailbox.correction'; messageId: string; senderId: string; content: string }
   | { type: 'model.started'; round: number }
   | { type: 'model.interrupted'; round: number; answer: string }
   | { type: 'message.delta'; text: string; round: number }

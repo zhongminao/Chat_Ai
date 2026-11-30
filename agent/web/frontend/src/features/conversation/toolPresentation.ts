@@ -4,6 +4,7 @@ import type { ToolItem } from '../../state/conversation';
 // Presentation only: preserve protocol names in history, details and approvals.
 const tools: Record<string, [string, string, IconName]> = {
   ask_user: ['向你提问', 'question', 'chat'],
+  agent_correction: ['收到主 Agent 的纠偏', '', 'chat'],
   bash: ['Run command', 'command', 'terminal'],
   read_file: ['Read file', 'path', 'file'], write_file: ['Write file', 'path', 'file'],
   edit_file: ['Edit file', 'path', 'edit'], read_image: ['View image', 'path', 'image'],
