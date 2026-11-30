@@ -73,6 +73,17 @@ class SessionEventsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.runtime._state)
         self.assertEqual(self.runtime.session.events.read(), [])
 
+    async def test_collaboration_payloads_are_visible_in_replay_and_live_events(self):
+        log = self.runtime.session.events
+        sent = log.append('tool.requested', tool='notify_agent', callId='send',
+                          arguments={'to': 'parent', 'content': 'outbound feedback'})
+        stream, frames = await self.replay()
+        self.assertEqual(decode(frames[1]), sent)
+        received = log.append('tool.completed', tool='read_agent_message', callId='read', result='received feedback')
+        correction = log.append('mailbox.correction', messageId='letter', senderId='parent', content='new direction')
+        self.assertEqual(decode(await self.frame(stream)), received)
+        self.assertEqual(decode(await self.frame(stream)), correction)
+
     async def test_initial_state_restores_model_and_child_read_only_metadata(self):
         child = self.registry.create(parent_session_id=self.runtime.session.id)
         selected = {'provider': 'test', 'name': 'changed', 'thinking': 'disabled'}

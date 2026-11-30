@@ -45,6 +45,24 @@ class HistoryAPITests(unittest.TestCase):
         self.assertEqual(self.client.get('/api/sessions/missing/history').status_code, 404)
         self.assertEqual(self.client.get(self.url, params={'before': -1, 'through': 2}).status_code, 422)
 
+    def test_history_keeps_collaboration_contents_and_actual_tool_results(self):
+        self.log.append('turn.started', prompt='task')
+        records = [
+            self.log.append('tool.requested', tool='notify_agent', callId='send',
+                            arguments={'to': 'parent', 'content': 'outbound feedback'}),
+            self.log.append('tool.completed', tool='read_agent_message', callId='read',
+                            result='{"content":"received feedback"}'),
+            self.log.append('tool.completed', tool='read_agent_message', callId='not-found',
+                            result='[tool error] FileNotFoundError: missing message'),
+            self.log.append('tool.completed', tool='inspect_agent', callId='inspect',
+                            result='{"latest_correction":"new direction"}'),
+            self.log.append('mailbox.correction', messageId='letter', senderId='parent', content='new direction'),
+        ]
+        self.log.append('tool_call.delta', delta={'arguments': 'partial'})
+        events = self.page()['events']
+        self.assertEqual(events[1:-1], records)
+        self.assertNotIn('delta', events[-1])
+
     def test_latest_aligns_to_started_and_frozen_older_page(self):
         for index in range(4):
             self.log.append('turn.started', prompt=str(index))

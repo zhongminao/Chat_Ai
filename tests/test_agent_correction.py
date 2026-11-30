@@ -13,7 +13,7 @@ from agent.agentsessionstate.message_replay import restore_model_messages
 from agent.core.session_registry import SessionRegistry
 from agent.core.steering import InputDelivery
 from agent.model.protocol import ModelChunk, ToolCallDelta
-from agent.web.history import display_event, history_page
+from agent.web.history import history_page
 
 
 def calls(*items):
@@ -73,7 +73,8 @@ class AgentCorrectionTests(unittest.TestCase):
                          ['turn.started', 'turn.completed'])
         self.assertEqual(self.inspect()['latest_correction'], 'private revision')
         self.assertEqual(restore_model_messages(records, self.requests[0][0]), self.child.state['messages'])
-        self.assertNotIn('private revision', str(history_page(self.child.session.events)))
+        delivered = next(e for e in history_page(self.child.session.events)['events'] if e['type'] == 'mailbox.correction')
+        self.assertEqual(delivered['content'], 'private revision')
         self.assertIsNotNone(self.registry.mailbox_list(self.child_id)[0]['read_at'])
         self.assertEqual(self.registry.mailbox_list(self.child_id)[0]['id'], message_id)
         return records
@@ -233,7 +234,7 @@ class AgentCorrectionTests(unittest.TestCase):
         self.assertIsNone(self.registry.mailbox_list(self.child_id)[0]['read_at'])
         self.assertEqual(self.registry.mailbox_list(self.child_id)[0]['id'], result['id'])
 
-    def test_authorization_and_display_redaction(self):
+    def test_authorization(self):
         with self.assertRaises(ValueError):
             self.registry.notify_agent(self.parent_id, self.child_id, 'inactive', interrupt=True)
         with self.assertRaises(PermissionError):
@@ -242,13 +243,6 @@ class AgentCorrectionTests(unittest.TestCase):
             self.registry.notify_agent(self.parent_id, self.child_id, 'no cc', cc=['other'], interrupt=True)
         with self.assertRaises(PermissionError):
             self.registry.inspect_agent(self.child_id, self.parent_id)
-        for event in [
-            {'type': 'tool_call.delta', 'delta': {'arguments': 'secret'}},
-            {'type': 'tool.requested', 'tool': 'notify_agent', 'arguments': {'content': 'secret'}},
-            {'type': 'tool.completed', 'tool': 'inspect_agent', 'result': 'secret'},
-            {'type': 'tool.completed', 'tool': 'read_agent_message', 'result': 'secret'},
-        ]:
-            self.assertNotIn('secret', str(display_event(event)))
 
     def test_durable_delivery_ack_repairs_without_reinjecting(self):
         item = {'id': 'letter', 'sender_id': 'parent', 'content': 'revision', 'kind': 'correction'}

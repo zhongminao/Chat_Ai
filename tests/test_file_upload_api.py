@@ -6,7 +6,6 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from agent.web.files import file_router
-from agent.storage.files import MAX_FILE_BYTES
 from agent.storage.session import SessionStore
 from agent.web import app as web
 
@@ -97,17 +96,27 @@ class FileUploadApiTests(UploadApiBase):
         self.assertEqual(len(self.runtime.messages), 1)
         self.assertFalse(self.runtime.guidance)
 
-    def test_bad_session_filename_and_upload_limits_cleanup(self):
+    def test_bad_session_filename_and_empty_upload_cleanup(self):
         self.assertEqual(self.client.post('/api/sessions/invalid/files',
                                           files={'file': ('x', b'x')}).status_code, 404)
         renamed = self.upload('../../../../evil\n.pdf').json()['file']
         self.assertEqual(renamed['filename'], 'evil%0A.pdf')
         self.assertEqual(Path(renamed['path']).parent, self.session.directory / 'attachments')
         self.assertEqual(self.upload(data=b'').status_code, 400)
-        self.assertEqual(self.upload(data=b'x' * (MAX_FILE_BYTES + 1)).status_code, 413)
         folder = self.session.directory / 'attachments'
         self.assertEqual(len(list(folder.glob('*.file.json'))), 1)
         self.assertEqual(len(list(folder.iterdir())), 2)
+
+    def test_upload_file_larger_than_25_mib(self):
+        size = 26 * 1024 * 1024
+        response = self.upload('large.bin', b'x' * size)
+        self.assertEqual(response.status_code, 200, response.text)
+        file = response.json()['file']
+        self.assertEqual(file['size'], size)
+        self.assertEqual(Path(file['path']).stat().st_size, size)
+        url = f'/api/sessions/{self.session.id}/messages'
+        self.assertEqual(self.client.post(url, json={'files': [file['id']]}).status_code, 200)
+        self.assertIn(file['path'], self.runtime.messages[-1].text)
 
     def test_missing_or_modified_attachment_is_not_sent(self):
         file = self.upload().json()['file']
@@ -156,9 +165,18 @@ class FolderUploadApiTests(UploadApiBase):
                 self.assertEqual(result.status_code, 400, result.text)
         self.assertEqual(self.folder(('a',), (b'',)).status_code, 400)
         self.assertEqual(self.folder(('a',), (b'x',), '../bad').status_code, 400)
-        self.assertEqual(self.folder(('a',), (b'x' * (MAX_FILE_BYTES + 1),)).status_code, 413)
         attachments = self.session.directory / 'attachments'
         self.assertFalse(attachments.exists() and list(attachments.iterdir()))
+
+    def test_folder_accepts_file_larger_than_25_mib_and_keeps_total_limit(self):
+        size = 26 * 1024 * 1024
+        response = self.folder(('large.bin',), (b'x' * size,))
+        self.assertEqual(response.status_code, 200, response.text)
+        folder = response.json()['file']
+        self.assertEqual(folder['size'], size)
+        self.assertEqual((Path(folder['path']) / 'large.bin').stat().st_size, size)
+        with patch('agent.storage.files.MAX_FOLDER_BYTES', 3):
+            self.assertEqual(self.folder(('a', 'b'), (b'12', b'34')).status_code, 413)
 
     def test_folder_tamper_and_total_and_count_limits(self):
         from agent.storage.files import FileStore, MAX_FOLDER_FILES

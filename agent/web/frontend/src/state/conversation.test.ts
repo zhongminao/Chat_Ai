@@ -60,15 +60,15 @@ describe('existing event protocol -> conversation', () => {
       { seq: 5, type: 'model.started', round: 1 }, { ...requested, seq: 6 },
       { ...completed, seq: 7, status: 'interrupted' },
       { ...completed, seq: 8, callId: 'never-started', status: 'skipped' },
-      { seq: 9, type: 'mailbox.correction', messageId: 'private-id', senderId: 'parent' },
+      { seq: 9, type: 'mailbox.correction', messageId: 'correction-id', senderId: 'parent', content: 'new plan' },
     ];
     const view = replay(events, initialState(9, true));
     expect(view.busy).toBe(true);
-    expect(view.items).toHaveLength(4);
+    expect(view.items).toHaveLength(5);
     expect(view.items[1]).toMatchObject({ content: 'partial text' });
     expect(view.items[2]).toMatchObject({ status: 'interrupted' });
     expect(view.items[3]).toMatchObject({ status: 'skipped' });
-    expect(JSON.stringify(view.items)).not.toContain('private-id');
+    expect(view.items[4]).toMatchObject({ name: 'agent_correction', result: 'new plan', arguments: { sender_id: 'parent' } });
   });
 
   it('waits for explicit replay completion, including empty history', () => {

@@ -128,6 +128,10 @@ function applyEvent(state: Conversation, event: AgentEvent): Conversation {
         ? { ...item, status: event.type === 'question.answered' ? 'answered' : 'cancelled',
           answer: event.type === 'question.answered' ? event.answer : undefined } : item);
       break;
+    case 'mailbox.correction':
+      next.items = appendExecution(state.items, { id: `correction:${event.messageId}`, kind: 'tool',
+        name: 'agent_correction', status: 'completed', arguments: { sender_id: event.senderId }, result: event.content });
+      break;
     case 'tool.requested':
     case 'tool.process':
     case 'tool.completed': {
