@@ -16,7 +16,7 @@ interface Props {
   contextUsage?: ContextUsage | null;
   accessMode: AccessMode; accessDisabled: boolean; approvals: ReactNode;
   onAccessChange: (mode: AccessMode) => void;
-  ready: boolean; connected: boolean; busy: boolean;
+  ready: boolean; connected: boolean; connectionFailed?: boolean; busy: boolean;
   readOnly: boolean;
   pending: 'send' | 'guide' | 'stop' | 'model' | null;
   model: Model | null; models: ModelGroup[];
@@ -66,10 +66,11 @@ export function Composer(props: Props) {
   const canEditImages = canEditFiles;
   const hasInput = Boolean(text.trim() || draft.ids.length || fileDraft.files.length);
   const stopAction = props.busy && !hasInput;
-  const disabled = (props.readOnly && !stopAction) || Boolean(props.pending) || waitingToSend ||
+  const disabled = props.connectionFailed || (props.readOnly && !stopAction) || Boolean(props.pending) || waitingToSend ||
     (stopAction && (!props.ready || !props.connected)) ||
     (!stopAction && (draft.uploading || fileDraft.uploading || !hasInput));
   useEffect(() => {
+    if (props.connectionFailed) { setWaitingToSend(false); return; }
     if (!waitingToSend || !props.ready || !props.connected || props.pending) return;
     setWaitingToSend(false);
     // A send requested while loading must not silently become guidance or
@@ -77,7 +78,7 @@ export function Composer(props: Props) {
     if (!props.busy && !props.readOnly && !draft.uploading && !fileDraft.uploading && hasInput) {
       void send();
     }
-  }, [waitingToSend, props.ready, props.connected, props.pending, props.busy, props.readOnly]);
+  }, [waitingToSend, props.ready, props.connected, props.connectionFailed, props.pending, props.busy, props.readOnly]);
   async function send() {
     const content = text;
     const images = [...draft.ids];
@@ -105,7 +106,8 @@ export function Composer(props: Props) {
     }
   }
 
-  const notice = props.pending === 'stop' ? '正在停止…'
+  const notice = props.connectionFailed ? '连接失败，请重新打开会话'
+    : props.pending === 'stop' ? '正在停止…'
     : waitingToSend ? '等待会话就绪后提交…'
     : !props.connected ? '连接中…'
     : !props.ready ? '正在恢复会话…' : null;

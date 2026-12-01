@@ -115,3 +115,21 @@ describe('background conversation synchronization', () => {
     expect(api.history).toHaveBeenCalledExactlyOnceWith('one', expect.any(AbortSignal));
   });
 });
+
+describe('conversation connection recovery', () => {
+  it('exposes connection failure and reopens the session through the existing retry action', async () => {
+    render('one'); await Promise.resolve(); render('one');
+    const failed = hooks.targets.get('one')!;
+    failed.error('会话连接失败');
+    const broken = render('one');
+    expect(broken).toMatchObject({ ready: false, connected: false, connectionFailed: true, error: '会话连接失败' });
+    expect(hooks.targets.has('one')).toBe(false);
+    broken.retryHistory();
+    await Promise.resolve(); render('one');
+    expect(hooks.targets.get('one')).not.toBe(failed);
+    const reopened = initialize('one', 2, true);
+    reopened.ready(2);
+    expect(render('one')).toMatchObject({ ready: true, connected: true, connectionFailed: false, error: null });
+    expect(api.history).toHaveBeenCalledTimes(2);
+  });
+});

@@ -193,7 +193,7 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
   }
 
   return {
-    ...displayed, ready, connected: Boolean(entry?.connected), confirmed, readThrough,
+    ...displayed, ready, connected: Boolean(entry?.connected), connectionFailed: Boolean(entry?.failed), confirmed, readThrough,
     loadMore, loadingMore: entry?.loadingMore ?? false, historyError: entry?.historyError ?? null,
     retryHistory: () => { if (id) retry(id); },
     pending: entry?.pending ?? (displayed.busy && entry?.stopRequested ? 'stop' : null),

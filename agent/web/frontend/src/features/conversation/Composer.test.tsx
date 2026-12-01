@@ -90,8 +90,19 @@ describe('compact composer status', () => {
     expect(html).not.toContain('connection-dot');
     expect(html).not.toContain('composer-hint');
   });
+  it('keeps the draft editable but disables submission after a connection failure', () => {
+    writeTextDraft('compact-test', '保留草稿');
+    try {
+      const html = render({ ready: false, connected: false, connectionFailed: true });
+      expect(html).toContain('保留草稿</textarea>');
+      expect(html.match(/<textarea[^>]*>/)?.[0]).not.toContain('disabled');
+      expect(html.match(/<button type="submit"[^>]*>/)?.[0]).toContain('disabled');
+      expect(html).not.toContain('连接中…');
+    } finally { writeTextDraft('compact-test', ''); }
+  });
   it.each([
     [{ connected: false }, '连接中…'],
+    [{ connected: false, connectionFailed: true }, '连接失败，请重新打开会话'],
     [{ ready: false }, '正在恢复会话…'],
     [{ pending: 'stop' }, '正在停止…'],
   ])('only shows a temporary notice when needed: %s', (props, notice) => {

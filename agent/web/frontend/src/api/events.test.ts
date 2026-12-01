@@ -4,6 +4,8 @@ import type { AgentEvent } from './types';
 
 class FakeEventSource {
   static instances: FakeEventSource[] = [];
+  static CLOSED = 2;
+  readyState = 0;
   onopen: (() => void) | null = null;
   onerror: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
@@ -81,5 +83,82 @@ describe('shared SSE session stream', () => {
     expect(two.error).toHaveBeenCalledWith('会话已不存在');
     expect(three.events).toHaveBeenCalledExactlyOnceWith([delta(5)]);
     expect(source.close).not.toHaveBeenCalled();
+  });
+});
+
+describe('connection failures', () => {
+  it('reports rejected connections immediately instead of retrying forever', () => {
+    const one = target(0), two = target(4);
+    stream.setTargets(new Map([['one', one], ['two', two]])); vi.advanceTimersByTime(0);
+    const source = latest();
+    source.readyState = FakeEventSource.CLOSED;
+    source.onerror?.();
+    expect(one.error).toHaveBeenCalledExactlyOnceWith('会话连接失败，请检查服务是否正常后重新打开会话');
+    expect(two.error).toHaveBeenCalledExactlyOnceWith('会话连接失败，请检查服务是否正常后重新打开会话');
+    expect(source.close).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(60_000);
+    expect(FakeEventSource.instances).toHaveLength(1);
+  });
+
+  it('bounds connecting time across transient failures and a stalled retry', () => {
+    const one = target(4);
+    stream.setTargets(new Map([['one', one]])); vi.advanceTimersByTime(0);
+    latest().onerror?.(); vi.advanceTimersByTime(500);
+    latest().onerror?.(); vi.advanceTimersByTime(1000);
+    expect(FakeEventSource.instances).toHaveLength(3);
+    vi.advanceTimersByTime(28_499);
+    expect(one.error).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(one.error).toHaveBeenCalledExactlyOnceWith('会话连接超时，请检查网络或服务后重新打开会话');
+    expect(latest().close).toHaveBeenCalledOnce();
+  });
+
+  it('does not let exponential backoff postpone the connection deadline', () => {
+    const one = target(0);
+    stream.setTargets(new Map([['one', one]])); vi.advanceTimersByTime(0);
+    for (const delay of [500, 1000, 2000, 4000, 8000, 8000]) {
+      latest().onerror?.(); vi.advanceTimersByTime(delay);
+    }
+    latest().onerror?.();
+    vi.advanceTimersByTime(6499);
+    expect(one.error).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(one.error).toHaveBeenCalledExactlyOnceWith('会话连接超时，请检查网络或服务后重新打开会话');
+  });
+
+  it('clears the deadline when a transient disconnect recovers', () => {
+    const one = target(4);
+    stream.setTargets(new Map([['one', one]])); vi.advanceTimersByTime(0);
+    latest().onerror?.(); vi.advanceTimersByTime(500);
+    const source = latest();
+    source.onopen?.();
+    source.emit('one', initial('one', 4, 4)); source.emit('one', ready(4));
+    vi.advanceTimersByTime(60_000);
+    expect(one.connection).toHaveBeenLastCalledWith(true);
+    expect(one.error).not.toHaveBeenCalled();
+    expect(source.close).not.toHaveBeenCalled();
+    source.onerror?.(); vi.advanceTimersByTime(500);
+    expect(FakeEventSource.instances).toHaveLength(3);
+    expect(one.error).not.toHaveBeenCalled();
+  });
+
+  it('reports invalid stream responses instead of retrying them', () => {
+    const one = target(0);
+    stream.setTargets(new Map([['one', one]])); vi.advanceTimersByTime(0);
+    latest().onmessage?.({ data: '<html>Not found</html>' });
+    expect(one.error).toHaveBeenCalledExactlyOnceWith('收到无法识别的会话连接响应，请重新打开会话');
+    vi.advanceTimersByTime(60_000);
+    expect(FakeEventSource.instances).toHaveLength(1);
+  });
+
+  it('cancels stale deadlines when switching targets or stopping', () => {
+    const one = target(0), two = target(4);
+    stream.setTargets(new Map([['one', one]])); vi.advanceTimersByTime(10_000);
+    stream.setTargets(new Map([['two', two]])); vi.advanceTimersByTime(20_000);
+    expect(one.error).not.toHaveBeenCalled();
+    expect(two.error).not.toHaveBeenCalled();
+    stream.stop(); vi.advanceTimersByTime(60_000);
+    expect(one.error).not.toHaveBeenCalled();
+    expect(two.error).not.toHaveBeenCalled();
   });
 });
