@@ -9,6 +9,7 @@ interface Props {
   session: SessionSummary;
   selected: boolean;
   readThrough?: number;
+  syncedThrough?: number;
   running?: boolean;
   busy: boolean;
   deleting: string | null;
@@ -24,7 +25,7 @@ export function SessionRow({ session, ...props }: Props) {
   const [failed, setFailed] = useState(false);
   const saving = useRef(false);
   const disabled = Boolean(props.deleting || props.updating);
-  const indicator = sessionIndicator({ ...session, busy: props.running ?? session.busy }, props.readThrough);
+  const indicator = sessionIndicator({ ...session, busy: props.running ?? session.busy }, props.readThrough, props.syncedThrough);
   const statusLabel = indicator === 'running' ? '正在执行' : indicator === 'failed' ? '执行失败，尚未查看' : '有未读消息';
 
   async function save() {

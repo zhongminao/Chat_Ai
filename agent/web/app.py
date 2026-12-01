@@ -19,7 +19,7 @@ from .images import image_router
 from .files import file_router
 from .workspace_files import workspace_file_router
 from ..storage.files import FileStore
-from .events import session_events
+from .events import MuxStreamingResponse, mux_session_events, session_events
 from .history import history_page
 from .shutdown import shutdown_signals
 
@@ -272,4 +272,19 @@ async def events(session_id: str, request: Request, after: int = Query(0, ge=0))
     )
 
 
-
+@app.get("/api/session-stream")
+async def session_stream(cursor: list[str] = Query(...)):
+    cursors: dict[str, int] = {}
+    try:
+        for value in cursor:
+            session_id, _, sequence = value.partition(':')
+            if (not session_id or session_id in cursors
+                    or not sequence.isascii() or not sequence.isdecimal()):
+                raise ValueError
+            cursors[session_id] = int(sequence)
+    except ValueError:
+        raise HTTPException(400, 'Expected one cursor=<session-id>:<nonnegative integer> per session') from None
+    return MuxStreamingResponse(
+        mux_session_events(runtime, cursors, stopping=getattr(app.state, 'stopping', None)),
+        media_type='text/event-stream', headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'},
+    )

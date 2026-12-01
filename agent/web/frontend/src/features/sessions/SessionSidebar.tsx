@@ -8,6 +8,7 @@ interface Props {
   sessions: SessionSummary[];
   selected: string | null;
   readThrough?: Record<string, number>;
+  syncedThrough?: Record<string, number>;
   activeBusy?: boolean;
   loading: boolean;
   deleting: string | null;
@@ -33,7 +34,7 @@ export function SessionSidebar(props: Props) {
   const selectedRoot = props.sessions.find(session => session.id === props.selected)?.parent_session_id ?? props.selected;
   const row = (session: SessionSummary) => <SessionRow key={session.id} session={session}
     running={session.id === props.selected ? props.activeBusy : undefined}
-    readThrough={props.readThrough?.[session.id]}
+    readThrough={props.readThrough?.[session.id]} syncedThrough={props.syncedThrough ? props.syncedThrough[session.id] ?? 0 : undefined}
     selected={session.id === selectedRoot} busy={props.busy} deleting={props.deleting}
     updating={props.updating} onUpdate={props.onUpdate}
     onSelect={props.onSelect} onDelete={props.onDelete} />;

@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../../api/client';
-import { subscribe } from '../../api/events';
+import type { StreamTarget } from '../../api/events';
+import type { HistoryPage, SessionSummary } from '../../api/types';
+import { sessionIndicator } from '../sessions/useSessionReadState';
 import { conversationReducer } from '../../state/conversation';
 import { useConversation } from './useConversation';
 
@@ -8,11 +10,12 @@ const hooks = vi.hoisted(() => ({
   values: [] as unknown[], index: 0,
   effects: [] as { deps?: unknown[]; cleanup?: () => void }[],
   pending: [] as (() => void)[],
+  targets: new Map<string, StreamTarget>(),
 }));
 vi.mock('react', () => ({
   useState(initial: unknown) {
     const index = hooks.index++;
-    if (!(index in hooks.values)) hooks.values[index] = initial;
+    if (!(index in hooks.values)) hooks.values[index] = typeof initial === 'function' ? initial() : initial;
     return [hooks.values[index], (value: unknown) => {
       hooks.values[index] = typeof value === 'function' ? value(hooks.values[index]) : value;
     }];
@@ -26,58 +29,89 @@ vi.mock('react', () => ({
     hooks.values[index] ??= initial;
     return [hooks.values[index], () => { hooks.values[index] = reducer(hooks.values[index] as number); }];
   },
-  useEffect(setup: () => (() => void), deps: unknown[]) {
+  useEffect(setup: () => void | (() => void), deps?: unknown[]) {
     const index = hooks.index++;
     const previous = hooks.effects[index];
-    if (previous && deps.every((value, position) => Object.is(value, previous.deps?.[position]))) return;
+    if (previous && deps?.every((value, position) => Object.is(value, previous.deps?.[position]))) return;
     const effect = hooks.effects[index] = { deps, cleanup: previous?.cleanup };
-    hooks.pending.push(() => { effect.cleanup?.(); effect.cleanup = setup(); });
+    hooks.pending.push(() => { effect.cleanup?.(); effect.cleanup = setup() || undefined; });
   },
 }));
 vi.mock('../../api/client', () => ({ api: { history: vi.fn() } }));
-vi.mock('../../api/events', () => ({ subscribe: vi.fn(() => vi.fn()) }));
+vi.mock('../../api/events', () => ({ SessionStream: class {
+  setTargets(targets: Map<string, StreamTarget>) { hooks.targets = targets; }
+  stop() { hooks.targets.clear(); }
+} }));
 vi.mock('../../state/conversation', async original => {
   const actual = await original<typeof import('../../state/conversation')>();
   return { ...actual, conversationReducer: vi.fn(actual.conversationReducer) };
 });
 
-function render(id: string) {
+const page: HistoryPage = {
+  events: [{ type: 'turn.started', seq: 1, prompt: 'hello' }, { type: 'message.delta', seq: 2, text: 'old', round: 0 }],
+  snapshot_seq: 2, min_seq: 1, has_more: false,
+};
+const one: SessionSummary = { id: 'one', title: 'One', createdAt: null, updatedAt: 0, busy: true, activitySeq: 2 };
+const two: SessionSummary = { ...one, id: 'two', busy: false, activitySeq: 0 };
+let sessions: SessionSummary[];
+function render(id: string | null) {
   hooks.index = 0;
-  return useConversation(id, () => {});
+  const view = useConversation(id, sessions, () => {});
+  hooks.pending.splice(0).forEach(run => run());
+  return view;
 }
-function effects() { hooks.pending.splice(0).forEach(run => run()); }
+function initialize(id: string, seq: number, busy: boolean) {
+  const target = hooks.targets.get(id)!;
+  target.connection(true);
+  target.initialize({ id, seq, after: target.cursor(), busy, reset: false, model: { provider: 'local', name: 'test' } });
+  return target;
+}
 
 beforeEach(() => {
   hooks.effects.forEach(effect => effect?.cleanup?.());
   hooks.values = []; hooks.effects = []; hooks.pending = [];
+  sessions = [one, two];
+  const eventTarget = { addEventListener: vi.fn(), removeEventListener: vi.fn() };
+  vi.stubGlobal('window', eventTarget);
+  vi.stubGlobal('document', { ...eventTarget, visibilityState: 'visible', hasFocus: () => true });
   vi.clearAllMocks();
-  vi.mocked(api.history).mockResolvedValue({
-    events: [{ type: 'turn.started', seq: 1, prompt: 'hello' }, { type: 'message.delta', seq: 2, text: 'old', round: 0 }],
-    snapshot_seq: 2, min_seq: 1, has_more: false,
-  });
+  vi.mocked(api.history).mockResolvedValue(page);
 });
 
-describe('conversation view ownership', () => {
-  it('reduces each SSE batch once and exposes the resulting view', async () => {
-    render('one'); effects(); await Promise.resolve();
-    const handlers = vi.mocked(subscribe).mock.calls[0][1];
+describe('background conversation synchronization', () => {
+  it('keeps a running view subscribed after switching away and uses its completed cache on return', async () => {
+    render('one'); await Promise.resolve(); render('one');
+    const target = initialize('one', 2, true);
+    target.ready(2);
+    render('two'); await Promise.resolve(); render('two');
+    expect(hooks.targets.get('one')).toBe(target);
     vi.mocked(conversationReducer).mockClear();
-    handlers.events([{ type: 'message.delta', seq: 3, text: '+new', round: 0 }]);
+    target.events([{ type: 'message.delta', seq: 3, text: '+background', round: 0 }, { type: 'turn.completed', seq: 4 }]);
     expect(conversationReducer).toHaveBeenCalledTimes(1);
+    sessions = [{ ...one, busy: false, activitySeq: 4 }, two];
+    const background = render('two');
+    expect(sessionIndicator(sessions[0], background.readThrough.one, background.confirmed.one)).toBe('unread');
     const view = render('one');
-    expect(view.seq).toBe(3);
-    expect(view.items.at(-1)).toMatchObject({ kind: 'text', content: 'old+new' });
+    expect(view.busy).toBe(false);
+    expect(view.seq).toBe(4);
+    expect(view.items.at(-1)).toMatchObject({ kind: 'text', content: 'old+background' });
+    expect(api.history).toHaveBeenCalledTimes(2);
   });
 
-  it('retains the latest batch when switching tabs before React renders it', async () => {
-    render('one'); effects(); await Promise.resolve();
-    vi.mocked(subscribe).mock.calls[0][1].events([{ type: 'message.delta', seq: 3, text: '+latest', round: 0 }]);
-    render('two'); effects(); await Promise.resolve();
-    render('one'); effects();
-    const view = render('one');
-    expect(view.seq).toBe(3);
-    expect(view.items.at(-1)).toMatchObject({ kind: 'text', content: 'old+latest' });
-    expect(api.history).toHaveBeenCalledTimes(2);
-    expect(vi.mocked(subscribe).mock.calls.at(-1)?.[2]).toBe(3);
+  it('starts background catch-up from a newer summary and waits for replay before showing a badge', async () => {
+    sessions = [{ ...one, busy: false }, two];
+    render(null);
+    sessions = [{ ...sessions[0], activitySeq: 4 }, two];
+    const unsynced = render(null);
+    expect(sessionIndicator(sessions[0], unsynced.readThrough.one, unsynced.confirmed.one ?? 0)).toBeNull();
+    await Promise.resolve(); render(null);
+    const target = initialize('one', 4, false);
+    target.events([{ type: 'message.delta', seq: 3, text: '+final', round: 0 }, { type: 'turn.completed', seq: 4 }]);
+    expect(render(null).confirmed.one).toBe(0);
+    target.ready(4);
+    const synced = render(null);
+    expect(sessionIndicator(sessions[0], synced.readThrough.one, synced.confirmed.one)).toBe('unread');
+    expect(render('one').items.at(-1)).toMatchObject({ content: 'old+final' });
+    expect(api.history).toHaveBeenCalledExactlyOnceWith('one', expect.any(AbortSignal));
   });
 });

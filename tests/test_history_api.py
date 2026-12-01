@@ -1,6 +1,7 @@
 """Historical snapshot and turn-aligned event paging over JSONL."""
 import tempfile
 import unittest
+
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -8,6 +9,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from agent.core.session_registry import SessionRegistry
+from agent.storage.event_log import EventLog
 from agent.web import app as web
 from agent.agentsessionstate.config import load
 
@@ -106,6 +108,26 @@ class HistoryAPITests(unittest.TestCase):
         with patch('agent.web.history.PAGE_EVENTS', 1):
             self.assertEqual([e['seq'] for e in self.page(before=4, through=5)['events']], [3])
         self.assertEqual([e['seq'] for e in self.page(before=3, through=5)['events']], [1, 2])
+
+    def test_page_at_terminal_boundary_excludes_the_previous_turn(self):
+        self.log.append('turn.started', prompt='old')
+        self.log.append('turn.completed')
+        self.log.append('turn.started', prompt='new')
+        with patch('agent.web.history.PAGE_EVENTS', 2):
+            page = self.page()
+        self.assertEqual([e['seq'] for e in page['events']], [3])
+
+    def test_older_page_uses_checkpoints_and_does_not_scan_the_suffix(self):
+        for turn in range(6):
+            self.log.append('turn.started', prompt=str(turn))
+            for _ in range(248):
+                self.log.append('message.delta', durable=False, text='x')
+            self.log.append('turn.completed')
+        with patch('agent.web.history.PAGE_EVENTS', 100), \
+             patch.object(EventLog, '_validate', wraps=EventLog._validate) as validate:
+            page = self.page(before=751, through=1500)
+        self.assertEqual([e['seq'] for e in page['events']], list(range(501, 751)))
+        self.assertTrue(all(256 < call.args[1] <= 750 for call in validate.call_args_list))
 
     def test_running_turn_in_latest_page(self):
         self.log.append('turn.started', prompt='running')

@@ -319,11 +319,11 @@ describe('existing event protocol -> conversation', () => {
 
 
 describe('bounded history and live event merging', () => {
-  it('restores a cached view without deleting its loaded older history, then catches up', () => {
+  it('reconnects a cached view without deleting its loaded history, then catches up', () => {
     const page = { events: [{ ...start, seq: 10 }, { ...text, seq: 11 }],
       snapshot_seq: 11, min_seq: 10, has_more: true };
     const cached = reduce(emptyConversation(), { type: 'history', page });
-    const restored = reduce(cached, { type: 'restore', view: cached });
+    const restored = reduce(cached, { type: 'disconnected' });
     expect(restored.items).toEqual(cached.items);
     expect(restored.ready).toBe(false);
     expect(restored.session).toBeNull();
