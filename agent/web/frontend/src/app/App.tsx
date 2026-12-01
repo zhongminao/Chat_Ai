@@ -69,6 +69,7 @@ export function App() {
         loading={sessions.loading || Boolean(sessions.selected && !conversation.ready && !conversation.error && !conversation.items.length)}
         footer={
           <Composer key={`composer:${sessions.selected ?? 'empty'}`} ready={isDraft ? !sessions.loading : conversation.ready} connected={isDraft || conversation.connected}
+            connectionFailed={!isDraft && conversation.connectionFailed}
             accessMode={isDraft ? newConversation.accessMode : approvals.snapshot?.mode ?? 'audit'}
             accessDisabled={isDraft ? draftSending : !approvals.snapshot || approvals.pending || Boolean(approvals.snapshot.pending.length)}
             onAccessChange={isDraft ? newConversation.setAccessMode : approvals.setMode}

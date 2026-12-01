@@ -58,17 +58,19 @@ export class SessionStream {
   private close?: () => void;
   private timer?: ReturnType<typeof setTimeout>;
   private retry = 500;
+  private deadline = 0;
 
   setTargets(targets: Map<string, StreamTarget>) {
     if (targets.size === this.targets.size && [...targets].every(([id, target]) => this.targets.get(id) === target)) return;
     this.targets = targets;
+    this.deadline = 0;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.connect(), 0);
   }
 
   stop() {
     this.targets.clear(); clearTimeout(this.timer); this.close?.();
-    this.retry = 500;
+    this.retry = 500; this.deadline = 0;
   }
 
   private connect() {
@@ -80,15 +82,27 @@ export class SessionStream {
       query.append('cursor', `${id}:${target.cursor()}`);
       return [id, receiver(id, target)];
     }));
+    const fail = (message: string) => {
+      this.close?.();
+      for (const [id, target] of targets) if (this.targets.get(id) === target) receivers.get(id)!.error(message);
+    };
+    const expire = () => fail('会话连接超时，请检查网络或服务后重新打开会话');
+    // Keep one deadline across retries; fast network errors must not extend it.
+    this.deadline ||= Date.now() + 30_000;
+    const remaining = this.deadline - Date.now();
+    if (remaining <= 0) { expire(); return; }
     const source = new EventSource(`/api/session-stream?${query}`);
+    const timeout = setTimeout(expire, remaining);
     this.close = () => {
       this.close = undefined;
+      clearTimeout(timeout);
       source.onmessage = source.onerror = source.onopen = null;
       source.close();
       for (const handler of receivers.values()) handler.discard();
     };
     source.onopen = () => {
-      this.retry = 500;
+      clearTimeout(timeout);
+      this.deadline = 0; this.retry = 500;
       for (const [id, target] of targets) if (this.targets.get(id) === target) target.connection(true);
     };
     source.onmessage = ({ data }) => {
@@ -97,15 +111,21 @@ export class SessionStream {
         if (targets.get(id) !== this.targets.get(id)) return;
         if (typeof error === 'string') receivers.get(id)?.error(error);
         else receivers.get(id)?.receive(event);
-      } catch { reconnect(); }
+      } catch { fail('收到无法识别的会话连接响应，请重新打开会话'); }
     };
     const reconnect = () => {
       this.close?.();
       for (const [id, target] of targets) if (this.targets.get(id) === target) target.connection(false);
       clearTimeout(this.timer);
-      this.timer = setTimeout(() => this.connect(), this.retry);
+      this.deadline ||= Date.now() + 30_000;
+      this.timer = setTimeout(() => this.connect(), Math.min(this.retry, Math.max(0, this.deadline - Date.now())));
       this.retry = Math.min(this.retry * 2, 8000);
     };
-    source.onerror = reconnect;
+    source.onerror = () => {
+      // EventSource closes permanently on rejected HTTP responses (e.g. 404)
+      // or an invalid content type; only transient network errors can recover.
+      if (source.readyState === EventSource.CLOSED) fail('会话连接失败，请检查服务是否正常后重新打开会话');
+      else reconnect();
+    };
   }
 }
