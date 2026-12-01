@@ -1,116 +1,85 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { subscribe } from './events';
-import type { AgentEvent, SessionState } from './types';
+import { SessionStream, type StreamTarget } from './events';
+import type { AgentEvent } from './types';
 
 class FakeEventSource {
-  static CLOSED = 2;
   static instances: FakeEventSource[] = [];
-  readyState = 1;
   onopen: (() => void) | null = null;
   onerror: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
-  close = vi.fn(() => { this.readyState = 2; });
+  close = vi.fn();
   constructor(public url: string) { FakeEventSource.instances.push(this); }
-  emit(value: unknown) { this.onmessage?.({ data: JSON.stringify(value) }); }
+  emit(id: string, event: object) { this.onmessage?.({ data: JSON.stringify({ id, event }) }); }
+  fail(id: string, error: string) { this.onmessage?.({ data: JSON.stringify({ id, error }) }); }
 }
 
-const initial: SessionState & { type: string } = {
-  type: 'session.init', id: 'test', seq: 2, after: 0, reset: false,
-  busy: true, model: { provider: 'local', name: 'test' }, images: [],
-};
-const first: AgentEvent = { type: 'turn.started', seq: 1, prompt: 'hello' };
-const second: AgentEvent = { type: 'message.delta', seq: 2, text: 'hi', round: 0 };
-
-function listen(after = 0) {
-  const handlers = { initialize: vi.fn(), ready: vi.fn(), events: vi.fn(), connection: vi.fn(), error: vi.fn() };
-  const close = subscribe('test', handlers, after);
-  return { source: FakeEventSource.instances.at(-1)!, handlers, close };
+const latest = () => FakeEventSource.instances.at(-1)!;
+const cursors = () => new URL(latest().url, 'http://local').searchParams.getAll('cursor');
+const initial = (id: string, after: number, seq: number) => ({
+  type: 'session.init', id, seq, after, reset: false, busy: true, model: { provider: 'local', name: 'test' },
+});
+const ready = (seq: number) => ({ type: 'session.ready', seq });
+const delta = (seq: number): AgentEvent => ({ type: 'message.delta', seq, text: 'hi', round: 0 });
+function target(sequence: number): StreamTarget & { events: ReturnType<typeof vi.fn> } {
+  return { cursor: () => sequence, initialize: vi.fn(), ready: vi.fn(), connection: vi.fn(), error: vi.fn(),
+    events: vi.fn((events: AgentEvent[]) => { sequence = events.at(-1)!.seq; }) };
 }
 
+let stream: SessionStream;
 beforeEach(() => {
   vi.useFakeTimers(); FakeEventSource.instances = [];
   vi.stubGlobal('EventSource', FakeEventSource);
+  stream = new SessionStream();
 });
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+afterEach(() => { stream.stop(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-describe('SSE session protocol', () => {
-  it('subscribes after an HTTP history snapshot', () => {
-    const { source, close } = listen(42);
-    expect(source.url).toBe('/api/sessions/test/events?after=42');
-    close();
-  });
-  it('uses one EventSource and flushes history before the ready control frame', () => {
-    const { source, handlers, close } = listen();
-    source.onopen?.(); source.emit(initial); source.emit(first); source.emit(second);
-    expect(handlers.events).not.toHaveBeenCalled();
-    source.emit({ type: 'session.ready', seq: 2 });
-    expect(source.url).toBe('/api/sessions/test/events?after=0');
-    expect(handlers.initialize).toHaveBeenCalledWith(initial);
-    expect(handlers.events).toHaveBeenCalledExactlyOnceWith([first, second]);
-    expect(handlers.events.mock.invocationCallOrder[0]).toBeLessThan(handlers.ready.mock.invocationCallOrder[0]);
-    vi.advanceTimersByTime(100);
-    expect(handlers.events).toHaveBeenCalledOnce();
-    close();
-  });
-
-  it('continues rendering live deltas in short batches after replay', () => {
-    const { source, handlers, close } = listen(1);
-    source.emit({ ...initial, after: 1, seq: 1 }); source.emit({ type: 'session.ready', seq: 1 }); source.emit(second);
-    vi.advanceTimersByTime(32);
-    expect(handlers.events).toHaveBeenCalledExactlyOnceWith([second]);
-    close();
-  });
-
-  it('flushes received events on disconnect and reinitializes the same EventSource on reconnect', () => {
-    const { source, handlers, close } = listen();
-    source.emit(initial); source.emit(first); source.onerror?.();
-    expect(handlers.events).toHaveBeenCalledWith([first]);
-    expect(handlers.connection).toHaveBeenLastCalledWith(false);
-    expect(handlers.error).not.toHaveBeenCalled();
-    source.onopen?.();
-    source.emit({ ...initial, after: 1, busy: false });
-    source.emit(second); source.emit({ type: 'session.ready', seq: 2 });
+describe('shared SSE session stream', () => {
+  it('uses one stream with independent cursors and flushes each replay before its ready frame', () => {
+    const one = target(5), two = target(10);
+    stream.setTargets(new Map([['one', one], ['two', two]])); vi.advanceTimersByTime(0);
     expect(FakeEventSource.instances).toHaveLength(1);
-    expect(handlers.initialize).toHaveBeenCalledTimes(2);
-    expect(handlers.events).toHaveBeenLastCalledWith([second]);
-    close();
+    expect(cursors()).toEqual(['one:5', 'two:10']);
+    const source = latest();
+    source.emit('one', initial('one', 5, 6)); source.emit('two', initial('two', 10, 11));
+    source.emit('two', delta(11)); source.emit('one', delta(6)); source.emit('one', ready(6));
+    expect(one.events).toHaveBeenCalledExactlyOnceWith([delta(6)]);
+    expect(two.events).not.toHaveBeenCalled();
+    expect(one.ready).toHaveBeenCalledWith(6);
+    source.emit('two', ready(11));
+    expect(two.events).toHaveBeenCalledExactlyOnceWith([delta(11)]);
+    source.emit('two', delta(12)); vi.advanceTimersByTime(32);
+    expect(two.events).toHaveBeenLastCalledWith([delta(12)]);
   });
 
-  it('rejects malformed initialization and invalid sequence numbers', () => {
-    const { source, handlers, close } = listen();
-    source.emit({ ...initial, id: 'other' });
-    source.emit({ ...initial, after: 9 });
-    source.emit({ ...first, seq: -1 });
-    expect(handlers.error).toHaveBeenCalledOnce();
-    expect(handlers.initialize).not.toHaveBeenCalled();
-    expect(handlers.events).not.toHaveBeenCalled();
-    close();
+  it('reconnects from applied cursors on disconnect or a changed set of watched sessions', () => {
+    const one = target(6), two = target(10);
+    const clock = (ms: number) => vi.advanceTimersByTime(ms);
+    stream.setTargets(new Map([['one', one]])); clock(0);
+    const first = latest();
+    first.emit('one', initial('one', 6, 6)); first.emit('one', ready(6));
+    first.emit('one', delta(7)); clock(32);
+    first.emit('one', delta(8)); first.onerror?.(); clock(500);
+    expect(first.close).toHaveBeenCalledOnce();
+    expect(one.connection).toHaveBeenLastCalledWith(false);
+    expect(cursors()).toEqual(['one:7']);
+    const second = latest();
+    stream.setTargets(new Map([['one', one], ['two', two]])); clock(0);
+    expect(second.close).toHaveBeenCalledOnce();
+    expect(cursors()).toEqual(['one:7', 'two:10']);
+    stream.setTargets(new Map([['one', one], ['two', two]])); clock(100);
+    expect(FakeEventSource.instances).toHaveLength(3);
   });
 
-  it('rejects a gap without acknowledging the missing event', () => {
-    const { source, handlers, close } = listen(2);
-    source.emit({ ...initial, after: 2 });
-    source.emit({ ...second, seq: 4 });
-    expect(handlers.events).not.toHaveBeenCalled();
-    expect(handlers.error).toHaveBeenCalledWith('会话事件不连续，请重新打开会话');
-    expect(source.close).toHaveBeenCalled();
-    close();
-  });
-
-  it('rejects a server cursor ahead of actually handled events', () => {
-    const { source, handlers, close } = listen(2);
-    source.emit({ ...initial, after: 3, seq: 3 });
-    expect(handlers.initialize).not.toHaveBeenCalled();
-    expect(handlers.error).toHaveBeenCalledWith('会话续传游标跳跃，请重新打开会话');
-    close();
-  });
-
-  it('reports permanent connection closure and cancels queued rendering on cleanup', () => {
-    const { source, handlers, close } = listen();
-    source.readyState = 2; source.onerror?.();
-    expect(handlers.error).toHaveBeenCalledOnce();
-    source.emit(first); close(); vi.runAllTimers();
-    expect(source.close).toHaveBeenCalled();
-    expect(handlers.events).not.toHaveBeenCalled();
+  it('isolates errors, cursor gaps and malformed initialization to the affected session', () => {
+    const one = target(0), two = target(0), three = target(4);
+    stream.setTargets(new Map([['one', one], ['two', two], ['three', three]])); vi.advanceTimersByTime(0);
+    const source = latest();
+    source.emit('one', initial('one', 0, 2)); source.emit('one', delta(2));
+    source.fail('two', '会话已不存在');
+    source.emit('three', initial('three', 4, 5)); source.emit('three', delta(5)); source.emit('three', ready(5));
+    expect(one.error).toHaveBeenCalledWith('会话事件不连续，请重新打开会话');
+    expect(two.error).toHaveBeenCalledWith('会话已不存在');
+    expect(three.events).toHaveBeenCalledExactlyOnceWith([delta(5)]);
+    expect(source.close).not.toHaveBeenCalled();
   });
 });

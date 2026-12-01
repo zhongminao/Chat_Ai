@@ -66,5 +66,4 @@ export const api = {
     request<{ model: Model }>(`${sessionPath(id)}/model`, post({ provider, model, reasoning_effort })),
   history: (id: string, signal?: AbortSignal, before?: number, through?: number) => request<HistoryPage>(
     `${sessionPath(id)}/history${before === undefined ? "" : `?before=${before}&through=${through}`}`, { signal }),
-  eventsUrl: (id: string, after = 0) => `${sessionPath(id)}/events?after=${after}`,
 };

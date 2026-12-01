@@ -7,11 +7,24 @@ import json
 import os
 import time
 from contextlib import contextmanager
+from copy import deepcopy
 from pathlib import Path
 from threading import RLock
 from typing import Any, Callable
 
 from .database import Database
+
+
+# Only the fields needed for initializing a session view. In particular, do
+# not retain turn.completed's (potentially large) answer in every index.
+_VIEW_FIELDS = {'turn.started': (), 'turn.completed': (), 'turn.failed': (), 'turn.cancelled': (),
+                'model.changed': ('new',), 'context.measured': ('usedTokens', 'limitTokens', 'estimated')}
+
+
+def _remember_view_event(latest: dict, record: dict) -> None:
+    kind = record['type']
+    if kind in _VIEW_FIELDS:
+        latest[kind] = {key: deepcopy(record[key]) for key in ('seq', *_VIEW_FIELDS[kind]) if key in record}
 
 
 class EventLog:
@@ -63,15 +76,18 @@ class EventLog:
             raise ValueError(f'Corrupt event journal {path} at byte {offset}') from exc
         return record
 
-    def _iter(self, file, *, repair: bool = False, after: int = 0):
+    def _iter(self, file, *, repair: bool = False, after: int = 0, through: int | None = None):
         # Shared by this store's handles, under flock. Foreign writes invalidate
         # the index; checkpoints only skip a prefix already validated unchanged.
-        offsets = self._index['offsets'] if self._index.get('signature') == self._signature(file) else [0]
+        indexed = self._index.get('signature') == self._signature(file)
+        offsets = self._index['offsets'] if indexed else [0]
+        latest = {}
         block = min(max(after, 0) // 256, len(offsets) - 1)
-        self._index['signature'] = None
         file.seek(offsets[block])
         expected = block * 256 + 1
-        while True:
+        # An unknown signature still requires validation through EOF, even
+        # when the caller only asked for an older range.
+        while not indexed or through is None or expected <= through:
             start = file.tell()
             line = file.readline()
             if not line:
@@ -93,7 +109,7 @@ class EventLog:
                 raise
             if not line.endswith(b'\n'):
                 if not repair:
-                    if record['seq'] > after:
+                    if record['seq'] > after and (through is None or record['seq'] <= through):
                         yield record
                     return
                 file.write(b'\n')
@@ -102,9 +118,12 @@ class EventLog:
             if expected % 256 == 0 and len(offsets) <= expected // 256:
                 offsets.append(file.tell())
             expected += 1
-            if record['seq'] > after:
+            if not indexed:
+                _remember_view_event(latest, record)
+            if record['seq'] > after and (through is None or record['seq'] <= through):
                 yield record
-        self._index.update(offsets=offsets, seq=expected - 1, signature=self._signature(file))
+        if not indexed:
+            self._index.update(offsets=offsets, seq=expected - 1, latest=latest, signature=self._signature(file))
 
     @staticmethod
     def _projection(connection, session_id: str, records) -> None:
@@ -186,6 +205,7 @@ class EventLog:
                     raise
                 if len(self._index['offsets']) <= seq // 256:
                     self._index['offsets'].append(offset)
+                _remember_view_event(self._index['latest'], record)
                 self._index.update(seq=record['seq'], signature=self._signature(file))
                 if durable:
                     os.fsync(file.fileno())
@@ -214,9 +234,25 @@ class EventLog:
             with self.database.connect(write=True) as db:
                 self._projection(db, self.session_id, records)
 
-    def read(self, after: int = 0) -> list[dict[str, Any]]:
+    def view_snapshot(self) -> tuple[int, dict]:
+        """Return the journal high-water mark and initialization markers."""
         try:
             with self._locked() as file:
-                return list(self._iter(file, after=after))
+                if self._index.get('signature') == self._signature(file):
+                    return self._index['seq'], deepcopy(self._index['latest'])
+                # Also include a well-formed tail without a final newline, even
+                # though that tail is not reusable as an append checkpoint.
+                seq, latest = 0, {}
+                for record in self._iter(file):
+                    seq = record['seq']
+                    _remember_view_event(latest, record)
+                return seq, latest
+        except FileNotFoundError:
+            self._missing()
+
+    def read(self, after: int = 0, *, through: int | None = None) -> list[dict[str, Any]]:
+        try:
+            with self._locked() as file:
+                return list(self._iter(file, after=after, through=through))
         except FileNotFoundError:
             self._missing()

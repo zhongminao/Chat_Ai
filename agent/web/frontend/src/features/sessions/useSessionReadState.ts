@@ -3,9 +3,10 @@ import type { SessionSummary } from '../../api/types';
 
 type ReadState = Record<string, number>;
 
-export function sessionIndicator(session: SessionSummary, readThrough = session.activitySeq ?? 0): 'running' | 'failed' | 'unread' | null {
+export function sessionIndicator(session: SessionSummary, readThrough = session.activitySeq ?? 0, syncedThrough = Infinity): 'running' | 'failed' | 'unread' | null {
   if (session.busy) return 'running';
-  if ((session.activitySeq ?? 0) <= readThrough) return null;
+  const activity = session.activitySeq ?? 0;
+  if (activity <= readThrough || activity > syncedThrough) return null;
   if (session.status === 'failed') return 'failed';
   return 'unread';
 }

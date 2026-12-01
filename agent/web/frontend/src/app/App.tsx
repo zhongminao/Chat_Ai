@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { useTabTitle } from './useTabTitle';
-import { useSessionReadState } from '../features/sessions/useSessionReadState';
 import { useSessions } from '../features/sessions/useSessions';
 import { SessionSidebar } from '../features/sessions/SessionSidebar';
 import { useNewConversation } from '../features/conversation/useNewConversation';
@@ -16,7 +15,7 @@ import { ApprovalPanel } from '../features/approvals/ApprovalPanel';
 export function App() {
   const sessions = useSessions();
   const approvals = useApprovals(sessions.selected);
-  const conversation = useConversation(sessions.selected, () => { void sessions.refresh(); });
+  const conversation = useConversation(sessions.selected, sessions.sessions, () => { void sessions.refresh(); });
   const newConversation = useNewConversation(id => { sessions.select(id); void sessions.refresh(); }, sessions.defaultModel, sessions.models);
   const isDraft = sessions.selected === null;
   const draftSending = isDraft && newConversation.sending;
@@ -25,7 +24,6 @@ export function App() {
   const openSidebar = () => { setSidebarOpen(true); setSidebarCollapsed(false); };
   const closeSidebar = () => { setSidebarOpen(false); setSidebarCollapsed(true); };
   const current = sessions.sessions.find(item => item.id === sessions.selected);
-  const readThrough = useSessionReadState(sessions.sessions, sessions.selected, conversation.ready, conversation.seq);
   const mainId = current?.parent_session_id ?? sessions.selected;
   const hasChildAgents = Boolean(mainId && sessions.sessions.some(item => item.parent_session_id === mainId));
   const readOnly = Boolean(current?.parent_session_id || conversation.session?.parent_session_id);
@@ -42,7 +40,7 @@ export function App() {
   return <div className={`app-layout${sidebarCollapsed ? ' sidebar-collapsed' : ''}`}>
     <SessionSidebar sessions={sessions.sessions} selected={sessions.selected} loading={sessions.loading}
       deleting={sessions.deleting} busy={conversation.busy} open={sidebarOpen}
-      updating={sessions.updating} onUpdate={sessions.update} readThrough={readThrough}
+      updating={sessions.updating} onUpdate={sessions.update} readThrough={conversation.readThrough} syncedThrough={conversation.confirmed}
       activeBusy={conversation.ready ? conversation.busy : undefined}
       onClose={closeSidebar} onSelect={id => { sessions.select(id); setSidebarOpen(false); }}
       onCreate={() => { sessions.select(null); setSidebarOpen(false); }} onDelete={id => { void sessions.remove(id); }} />

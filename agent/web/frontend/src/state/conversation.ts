@@ -37,7 +37,6 @@ export const emptyConversation = (): Conversation => ({
 
 export type Action =
   | { type: 'reset' }
-  | { type: 'restore'; view: Conversation }
   | { type: 'history'; page: HistoryPage; older?: boolean }
   | { type: 'initialize'; session: SessionState }
   | { type: 'ready'; seq: number }
@@ -259,7 +258,6 @@ function rebuild(state: Conversation, history: AgentEvent[], live: AgentEvent[],
 export function conversationReducer(state: Conversation, action: Action): Conversation {
   switch (action.type) {
     case 'reset': return emptyConversation();
-    case 'restore': return { ...action.view, ready: false, session: null, error: null };
     case 'history': {
       const { page } = action;
       if (page.events.some((event, index) => event.seq !== page.min_seq + index) ||

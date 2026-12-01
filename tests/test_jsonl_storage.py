@@ -194,6 +194,18 @@ class JSONLStorageTests(unittest.TestCase):
         foreign.append('message.delta', durable=False, text='foreign')
         self.assertEqual(observer.read(600)[0]['text'], 'foreign')
 
+    def test_view_snapshot_refreshes_after_foreign_writes_and_preserves_tail(self):
+        log = self.session.events
+        log.append('turn.started', prompt='not needed in the index')
+        foreign = self.new_store().open(self.session.id).events
+        foreign.append('turn.completed', answer='not needed either')
+        foreign.append('message.delta', durable=False, text='tail')
+        log.path.write_bytes(log.path.read_bytes().rstrip(b'\n'))
+        self.assertEqual(log.view_snapshot(), (3, {'turn.started': {'seq': 1}, 'turn.completed': {'seq': 2}}))
+        self.assertEqual([e['seq'] for e in log.read(1, through=2)], [2])
+        self.assertEqual(log.append('turn.started', prompt='repair then start')['seq'], 4)
+        self.assertEqual(log.view_snapshot(), (4, {'turn.started': {'seq': 4}, 'turn.completed': {'seq': 2}}))
+
     def test_large_tail_does_not_need_parsing_again_before_each_append(self):
         log = self.session.events
         log.append('context.compacted', messages=[{'role': 'assistant', 'content': 'x' * 200000}])

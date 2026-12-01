@@ -95,7 +95,7 @@ class SessionEventsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([decode(frame)['type'] for frame in frames],
                          ['session.init', 'model.changed', 'session.ready'])
 
-    async def test_context_usage_comes_from_full_journal_when_replay_starts_after_history_page(self):
+    async def test_context_usage_precedes_history_page_without_rescanning(self):
         log = self.runtime.session.events
         old = {'usedTokens': 12, 'limitTokens': 100, 'estimated': True}
         usage = {'usedTokens': 25, 'limitTokens': 100, 'estimated': False}
@@ -105,7 +105,8 @@ class SessionEventsTests(unittest.IsolatedAsyncioTestCase):
             log.append('turn.completed', answer=str(index))
         page = history_page(log)
         self.assertGreater(page['min_seq'], measured['seq'])
-        _, frames = await self.replay(after=page['snapshot_seq'])
+        with patch.object(log, '_validate', side_effect=AssertionError('SSE initialization rescanned the journal')):
+            _, frames = await self.replay(after=page['snapshot_seq'])
         self.assertEqual(decode(frames[0])['contextUsage'], usage)
         self.assertEqual([decode(frame)['type'] for frame in frames], ['session.init', 'session.ready'])
 
@@ -137,12 +138,12 @@ class SessionEventsTests(unittest.IsolatedAsyncioTestCase):
     async def test_writes_during_initial_read_are_delivered_after_replay_without_duplicates(self):
         log = self.runtime.session.events
         log.append('turn.started', prompt='hello')
-        original = log.read
-        def during_read(*args):
-            records = original(*args)
+        original = log.view_snapshot
+        def during_read():
+            snapshot = original()
             log.append('message.delta', durable=False, text='new')
-            return records
-        with patch.object(log, 'read', side_effect=during_read):
+            return snapshot
+        with patch.object(log, 'view_snapshot', side_effect=during_read):
             stream, frames = await self.replay()
         self.assertEqual([decode(frame)['type'] for frame in frames],
                          ['session.init', 'turn.started', 'session.ready'])

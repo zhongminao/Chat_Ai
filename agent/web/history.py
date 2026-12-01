@@ -8,14 +8,14 @@ PAGE_EVENTS = 1000
 TERMINAL = {'turn.completed', 'turn.cancelled', 'turn.failed'}
 
 
-def _start_of_interaction(records: list[dict], index: int) -> int:
+def _start_of_interaction(records: list[dict]) -> int | None:
     """Do not begin a page with the middle of a turn (including its compaction)."""
-    for pos in range(index, -1, -1):
+    for pos in range(len(records) - 1, -1, -1):
         if records[pos]['type'] == 'turn.started':
             return pos
         if records[pos]['type'] in TERMINAL:
             return pos + 1
-    return 0
+    return None
 
 
 def display_event(event: dict) -> dict:
@@ -32,26 +32,26 @@ def display_event(event: dict) -> dict:
 
 
 def history_page(log, *, before: int | None = None, through: int | None = None) -> dict:
-    # EventLog.read currently validates/scans the complete JSONL; filter once
-    # here, so every boundary and the snapshot high-water mark agree.
-    records = log.read()
-    latest = records[-1]['seq'] if records else 0
-    if before is None:
-        snapshot = latest
-        if not records:
-            return {'events': [], 'snapshot_seq': 0, 'min_seq': 0, 'has_more': False}
-        start = _start_of_interaction(records, max(0, len(records) - PAGE_EVENTS))
-        page = records[start:]
-    else:
-        if through is None or through < 0 or before < 1 or before > through or through > latest:
-            raise ValueError('Invalid history cursor or snapshot')
-        snapshot = through
-        older = [event for event in records if event['seq'] < before and event['seq'] <= snapshot]
-        if not older:
-            return {'events': [], 'snapshot_seq': snapshot, 'min_seq': 0,
-                    'has_more': False}
-        start = _start_of_interaction(older, max(0, len(older) - PAGE_EVENTS))
-        page = older[start:]
-    return {'events': [display_event(event) for event in page], 'snapshot_seq': snapshot,
-            'min_seq': page[0]['seq'] if page else 0,
-            'has_more': bool(page and page[0]['seq'] > 1)}
+    latest, _ = log.view_snapshot()
+    snapshot = latest if before is None else through
+    if snapshot is None or not 0 <= snapshot <= latest or (before is not None and not 1 <= before <= snapshot):
+        raise ValueError('Invalid history cursor or snapshot')
+    end = snapshot if before is None else before - 1
+    after = max(0, end - PAGE_EVENTS)
+    recent = log.read(after, through=end) if end else []
+    starts_with_terminal = bool(recent and recent[0]['type'] in TERMINAL)
+    chunks = [recent[1:] if starts_with_terminal else recent]
+    if recent and not starts_with_terminal and recent[0]['type'] != 'turn.started':
+        # The nominal page may start in the middle of a turn. Walk back
+        # only as far as necessary, using the same frozen high-water mark.
+        while after:
+            previous = max(0, after - PAGE_EVENTS)
+            earlier = log.read(previous, through=after)
+            start = _start_of_interaction(earlier)
+            chunks.append(earlier[start:])
+            if start is not None:
+                break
+            after = previous
+    events = [display_event(event) for chunk in reversed(chunks) for event in chunk]
+    minimum = events[0]['seq'] if events else 0
+    return {'events': events, 'snapshot_seq': snapshot, 'min_seq': minimum, 'has_more': minimum > 1}

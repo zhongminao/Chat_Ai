@@ -1,174 +1,209 @@
-import { useEffect, useReducer, useRef, useState } from 'react';
+import { useEffect, useReducer, useRef } from 'react';
 import { api } from '../../api/client';
-import type { HistoryPage, ImageAsset } from '../../api/types';
-import { subscribe } from '../../api/events';
-import { ConversationCache } from './conversationCache';
+import type { ImageAsset, SessionSummary } from '../../api/types';
+import { SessionStream, type StreamTarget } from '../../api/events';
 import { conversationReducer, emptyConversation, type Conversation, type Action } from '../../state/conversation';
+import { useSessionReadState } from '../sessions/useSessionReadState';
 
 export const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
+const terminal = new Set(['turn.completed', 'turn.cancelled', 'turn.failed']);
+const activityEvents = new Set([...terminal, 'message.delta', 'report.submitted']);
 
-export function useConversation(id: string | null, onSessionsChanged: () => void) {
+type Pending = 'send' | 'guide' | 'stop' | 'model' | null;
+interface SessionView {
+  view: Conversation;
+  confirmed: number;
+  activity: number;
+  connected: boolean;
+  initialized: boolean;
+  controller: AbortController;
+  target: StreamTarget;
+  failed: boolean;
+  loadingMore: boolean;
+  historyError: string | null;
+  pending: Pending;
+  stopRequested: boolean;
+}
+
+export function useConversation(id: string | null, sessions: SessionSummary[], onSessionsChanged: () => void) {
   const [, render] = useReducer((version: number) => version + 1, 0);
-  const cache = useRef(new ConversationCache());
-  const active = useRef<{ id: string; view: Conversation } | null>(null);
-  // Keep one synchronous view so a tab switch sees the latest SSE batch.
-  const displayed = active.current?.id === id ? active.current.view
-    : id ? cache.current.get(id) ?? emptyConversation() : emptyConversation();
-  const sendAction = (action: Action) => {
-    if (active.current) active.current.view = conversationReducer(active.current.view, action);
-    render();
-  };
-  const [connected, setConnected] = useState(false);
-  const [stopRequested, setStopRequested] = useState(false);
-  const [loadedId, setLoadedId] = useState<string | null>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [historyError, setHistoryError] = useState<string | null>(null);
-  const historyRef = useRef<{ id: string; page: HistoryPage } | null>(null);
-  const morePending = useRef(false);
-  const moreController = useRef<AbortController | null>(null);
-  const [historyAttempt, setHistoryAttempt] = useState(0);
-  const [streamFailed, setStreamFailed] = useState(false);
-  const [pending, setPending] = useState<'send' | 'guide' | 'stop' | 'model' | null>(null);
-  const generation = useRef(0);
-  const commandPending = useRef(false);
+  const views = useRef(new Map<string, SessionView>());
+  const stream = useRef(new SessionStream());
   const changed = useRef(onSessionsChanged);
   changed.current = onSessionsChanged;
+  const selected = useRef(id);
+  selected.current = id;
+
+  const entry = id ? views.current.get(id) : undefined;
+  const displayed = entry?.view ?? emptyConversation();
+  const ready = displayed.ready && Boolean(entry?.connected) && !entry?.failed;
+  const readThrough = useSessionReadState(sessions, id, ready, displayed.seq);
+  const confirmed = Object.fromEntries([...views.current].map(([key, item]) => [key, item.confirmed]));
+  const apply = (item: SessionView, action: Action) => {
+    item.view = conversationReducer(item.view, action);
+    if (item.view.ready) item.confirmed = item.view.seq;
+    render();
+  };
+
+  function open(key: string): SessionView {
+    const item: SessionView = {
+      view: emptyConversation(), confirmed: 0, activity: 0, connected: false, initialized: false,
+      controller: new AbortController(), failed: false, loadingMore: false, historyError: null,
+      pending: null, stopRequested: false,
+      target: {
+        cursor: () => item.view.seq,
+        initialize: session => {
+          if (item.controller.signal.aborted) return;
+          if (session.reset) { retry(key); return; }
+          if (!session.busy) item.stopRequested = false;
+          apply(item, { type: 'initialize', session });
+        },
+        ready: seq => { if (!item.controller.signal.aborted) apply(item, { type: 'ready', seq }); },
+        connection: connected => {
+          if (item.controller.signal.aborted) return;
+          item.connected = connected;
+          if (!connected) apply(item, { type: 'disconnected' });
+          else render();
+        },
+        error: error => {
+          if (item.controller.signal.aborted) return;
+          item.failed = true; item.connected = false;
+          apply(item, { type: 'disconnected' });
+          apply(item, { type: 'error', error });
+        },
+        events: events => {
+          if (item.controller.signal.aborted) return;
+          let refresh = false;
+          for (const event of events) {
+            if (activityEvents.has(event.type)) item.activity = event.seq;
+            if (terminal.has(event.type)) item.stopRequested = false;
+            if (terminal.has(event.type) || event.type === 'turn.started' || event.type === 'agent.created') refresh = true;
+          }
+          apply(item, { type: 'events', events });
+          if (refresh) changed.current();
+        },
+      },
+    };
+    views.current.set(key, item);
+    const { signal } = item.controller;
+    void api.history(key, signal).then(page => {
+      if (signal.aborted) return;
+      item.view = conversationReducer(item.view, { type: 'history', page });
+      if (item.view.seq !== page.snapshot_seq) throw new Error('会话历史不连续，请重新打开会话');
+      item.initialized = true; render();
+    }).catch(error => {
+      if (signal.aborted) return;
+      item.historyError = errorMessage(error);
+      item.target.error(item.historyError);
+    });
+    return item;
+  }
+
+  function retry(key: string) {
+    views.current.get(key)?.controller.abort();
+    views.current.delete(key);
+    open(key);
+    render();
+  }
+
+  useEffect(() => () => {
+    stream.current.stop();
+    for (const item of views.current.values()) item.controller.abort();
+    views.current.clear();
+  }, []);
 
   useEffect(() => {
-    const version = ++generation.current;
-    const current = () => version === generation.current;
-    const cached = id ? cache.current.get(id) : undefined;
-    active.current = id ? { id, view: cached ?? emptyConversation() } : null;
-    if (id) cache.current.delete(id);
-    sendAction(cached && cached.history.length ? { type: 'restore', view: cached } : { type: 'reset' });
-    setLoadedId(null); setConnected(false); setPending(null); setStopRequested(false); commandPending.current = false;
-    let replayThrough = 0;
-    const controller = new AbortController();
-    let close: (() => void) | undefined;
-    historyRef.current = null;
-    morePending.current = false;
-    setLoadingMore(false); setHistoryError(null); setStreamFailed(false);
-    if (id && cached && cached.history.length) {
-      historyRef.current = { id, page: { events: [], snapshot_seq: cached.snapshotSeq,
-        min_seq: cached.minSeq, has_more: cached.hasMore } };
-      setLoadedId(id);
-      connect(cached.seq);
-    } else if (id) void api.history(id, controller.signal).then(page => {
-      if (!current()) return;
-      historyRef.current = { id, page };
-      replayThrough = page.snapshot_seq;
-      sendAction({ type: 'history', page });
-      setLoadedId(id);
-      connect(page.snapshot_seq);
-    }).catch(error => {
-      if (current() && !controller.signal.aborted) { setHistoryError(errorMessage(error)); sendAction({ type: 'error', error: errorMessage(error) }); }
-    });
-    function connect(after: number) {
-      if (!id) return;
-      close = subscribe(id, {
-        initialize: session => {
-          if (!current()) return;
-          replayThrough = session.seq;
-          if (session.reset) {
-            cache.current.delete(id);
-            active.current = { id, view: emptyConversation() };
-            close?.();
-            setConnected(false); setLoadedId(null);
-            // A replaced journal needs a fresh bounded HTTP snapshot.
-            setHistoryAttempt(value => value + 1);
-            return;
-          }
-          sendAction({ type: 'initialize', session }); setLoadedId(id);
-          if (!session.busy) setStopRequested(false);
-        },
-        ready: seq => {
-          if (!current()) return;
-          sendAction({ type: 'ready', seq }); changed.current();
-        },
-        connection: value => {
-          if (!current()) return;
-          setConnected(value);
-          if (!value) sendAction({ type: 'disconnected' });
-        },
-        error: error => { if (current()) { setStreamFailed(true); setConnected(false); sendAction({ type: 'disconnected' }); sendAction({ type: 'error', error }); } },
-        events: events => {
-          if (!current()) return;
-          sendAction({ type: 'events', events });
-          if (events.some(event => event.seq > replayThrough &&
-            ['turn.completed', 'turn.cancelled', 'turn.failed'].includes(event.type))) setStopRequested(false);
-          if (events.some(event => event.seq > replayThrough &&
-            ['turn.started', 'turn.completed', 'turn.cancelled', 'turn.failed', 'agent.created'].includes(event.type))) changed.current();
-        },
-      }, after);
+    const item = id ? views.current.get(id) : undefined;
+    if (id && item) { views.current.delete(id); views.current.set(id, item); }
+  }, [id]);
+
+  useEffect(() => {
+    const wanted = new Set<string>();
+    const reported = new Set(sessions.map(session => session.id));
+    const keep = new Set<string>();
+    if (id) { wanted.add(id); keep.add(id); }
+    for (const session of sessions) {
+      const item = views.current.get(session.id);
+      const activity = session.activitySeq ?? 0;
+      const unread = activity > (readThrough[session.id] ?? activity);
+      if (unread || (item?.activity ?? 0) > (readThrough[session.id] ?? activity)) keep.add(session.id);
+      // A background session stays subscribed through its terminal event,
+      // even if the last polled summary still shows the preceding turn.
+      if (session.busy || item?.view.busy || item?.pending === 'send' || (unread && activity > (item?.confirmed ?? 0))) {
+        wanted.add(session.id); keep.add(session.id);
+      }
     }
-    return () => {
-      ++generation.current;
-      if (id && active.current?.id === id && active.current.view.history.length) cache.current.put(id, active.current.view);
-      controller.abort(); moreController.current?.abort(); close?.();
-    };
-  }, [id, historyAttempt]);
+    const targets = new Map<string, StreamTarget>();
+    for (const key of wanted) {
+      const item = views.current.get(key) ?? open(key);
+      if (item.initialized && !item.failed) targets.set(key, item.target);
+    }
+    let idle = 0;
+    for (const [key, item] of [...views.current].reverse()) {
+      if (targets.has(key)) continue;
+      if (item.connected) {
+        item.connected = false; item.view = conversationReducer(item.view, { type: 'disconnected' });
+      }
+      if (!keep.has(key) && (item.initialized || item.failed) && (!reported.has(key) || ++idle > 5)) {
+        item.controller.abort(); views.current.delete(key);
+      }
+    }
+    stream.current.setTargets(targets);
+  });
 
   async function loadMore() {
-    const loaded = historyRef.current;
-    if (!id || loaded?.id !== id || !loaded.page.has_more || morePending.current) return;
-    const version = generation.current;
-    morePending.current = true;
-    setLoadingMore(true); setHistoryError(null);
-    const controller = new AbortController();
-    moreController.current = controller;
+    if (!id || !entry || !entry.view.hasMore || entry.loadingMore) return;
+    const { minSeq, snapshotSeq } = entry.view;
+    entry.loadingMore = true; entry.historyError = null; render();
+    const { signal } = entry.controller;
     try {
-      const page = await api.history(id, controller.signal, loaded.page.min_seq, loaded.page.snapshot_seq);
-      if (version !== generation.current || historyRef.current !== loaded) return;
-      if (page.snapshot_seq !== loaded.page.snapshot_seq ||
-          page.events.at(-1)?.seq !== loaded.page.min_seq - 1 || page.min_seq >= loaded.page.min_seq) {
+      const page = await api.history(id, signal, minSeq, snapshotSeq);
+      if (signal.aborted) return;
+      if (page.snapshot_seq !== snapshotSeq || page.events.at(-1)?.seq !== minSeq - 1 || page.min_seq >= minSeq) {
         throw new Error('历史分页边界不连续，请重试');
       }
-      historyRef.current = { id, page };
-      sendAction({ type: 'history', page, older: true });
+      apply(entry, { type: 'history', page, older: true });
     } catch (error) {
-      if (version === generation.current && !controller.signal.aborted) setHistoryError(errorMessage(error));
+      if (!signal.aborted) entry.historyError = errorMessage(error);
     } finally {
-      if (moreController.current === controller) moreController.current = null;
-      if (version === generation.current) { morePending.current = false; setLoadingMore(false); }
+      if (!signal.aborted) { entry.loadingMore = false; render(); }
     }
   }
 
-  async function command(kind: 'send' | 'guide' | 'stop' | 'model', operation: (session: string) => Promise<unknown>): Promise<boolean> {
-    if (!id || commandPending.current) return false;
-    const version = generation.current;
-    commandPending.current = true;
-    setPending(kind); sendAction({ type: 'error', error: null });
-    if (kind === 'send') { setStopRequested(false); sendAction({ type: 'busy', busy: true }); }
-    if (kind === 'stop') setStopRequested(true);
+  async function command(kind: NonNullable<Pending>, operation: (session: string) => Promise<unknown>): Promise<boolean> {
+    if (!id || !entry || entry.pending) return false;
+    const current = () => views.current.get(id) === entry;
+    entry.pending = kind;
+    if (kind === 'stop') entry.stopRequested = true;
+    apply(entry, { type: 'error', error: null });
+    if (kind === 'send') { entry.stopRequested = false; apply(entry, { type: 'busy', busy: true }); }
     try {
       await operation(id);
-      return version === generation.current;
+      return current() && selected.current === id;
     } catch (error) {
-      if (version === generation.current) {
-        if (kind === 'send') sendAction({ type: 'busy', busy: false });
-        if (kind === 'stop') setStopRequested(false);
-        sendAction({ type: 'error', error: errorMessage(error) });
+      if (current()) {
+        if (kind === 'send') apply(entry, { type: 'busy', busy: false });
+        if (kind === 'stop') entry.stopRequested = false;
+        apply(entry, { type: 'error', error: errorMessage(error) });
       }
       return false;
     } finally {
-      if (version === generation.current) { commandPending.current = false; setPending(null); }
+      if (current()) { entry.pending = null; render(); }
     }
   }
 
   return {
-    ...displayed,
-    loadMore, loadingMore, historyError, retryHistory: () => setHistoryAttempt(value => value + 1),
-    ready: displayed.ready && loadedId === id && !streamFailed,
-    connected: connected && loadedId === id && !streamFailed,
-    pending: pending ?? (displayed.busy && stopRequested ? 'stop' : null),
+    ...displayed, ready, connected: Boolean(entry?.connected), confirmed, readThrough,
+    loadMore, loadingMore: entry?.loadingMore ?? false, historyError: entry?.historyError ?? null,
+    retryHistory: () => { if (id) retry(id); },
+    pending: entry?.pending ?? (displayed.busy && entry?.stopRequested ? 'stop' : null),
     send: (content: string, images: string[] = [], files: string[] = []) => command('send', session => api.send(session, content, images, files)),
     guide: (messageId: string, text: string, images: string[], files: string[] = []) => command('guide', session => api.guide(session, messageId, text, images, files)),
-    registerImage: (image: ImageAsset) => sendAction({ type: 'image', image }),
+    registerImage: (image: ImageAsset) => { if (entry) apply(entry, { type: 'image', image }); },
     stop: () => command('stop', session => api.stop(session)),
     switchModel: (provider: string, model: string, effort?: string) => command('model', async session => {
-      const version = generation.current;
       const result = await api.switchModel(session, provider, model, effort);
-      if (version === generation.current) sendAction({ type: 'model', model: result.model });
+      if (entry && views.current.get(session) === entry) apply(entry, { type: 'model', model: result.model });
     }),
   };
 }
