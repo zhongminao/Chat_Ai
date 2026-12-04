@@ -55,3 +55,15 @@ providers:
     default_model: Qwen3.6-35B-A3B
     defaults:
       vision: true
+
+  # Reuse the built-in generic OpenAI-compatible adapter (provider key: qwen).
+  qwen:
+    display_name: 本地 Qwen4-35B-A3B
+    base_url: http://127.0.0.1:18084/v1
+    api_key_default: local
+    default_model: Qwen4-35B-A3B
+    models:
+      Qwen4-35B-A3B:
+        vision: false
+        input_modalities: [text]
+        context_window: 65536
