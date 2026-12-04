@@ -64,6 +64,6 @@ providers:
     default_model: Qwen4-35B-A3B
     models:
       Qwen4-35B-A3B:
-        vision: false
-        input_modalities: [text]
+        vision: true
+        input_modalities: [text, image]
         context_window: 65536
