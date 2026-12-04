@@ -270,7 +270,7 @@ class QuestionApiTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.config = replace(load(), storage_dir=self.root / 'storage', workspace=self.root,
+        self.config = replace(load(), storage_dir=self.root / 'storage',
                               mcp={}, context={'enabled': False}, approval_mode='audit', max_rounds=3)
         discovery = patch("agent.web.app.refresh_catalog")
         discovery.start()

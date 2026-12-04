@@ -21,7 +21,7 @@ class SessionDeletionTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
-        self.registry = SessionRegistry(replace(load(), storage_dir=self.root, workspace=self.root / 'workspace', mcp={}))
+        self.registry = SessionRegistry(replace(load(), storage_dir=self.root, mcp={}))
         self.runtimes = []
 
     def tearDown(self):
@@ -38,6 +38,7 @@ class SessionDeletionTests(unittest.TestCase):
         self.runtimes.append(runtime)
         session = runtime.session
         session.events.append('turn.started', prompt='test')
+        (session.workspace / 'output.txt').write_text('workspace output')
         report = session.directory / 'reports' / 'test.md'
         report.parent.mkdir()
         report.write_text('test report')

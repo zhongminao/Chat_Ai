@@ -123,7 +123,7 @@ class ModelStreamGuardTests(unittest.TestCase):
         }
         for reason, arguments in cases.items():
             with self.subTest(reason=reason), tempfile.TemporaryDirectory() as temp:
-                registry = SessionRegistry(replace(load(), storage_dir=Path(temp), workspace=Path(temp), mcp={}))
+                registry = SessionRegistry(replace(load(), storage_dir=Path(temp), mcp={}))
                 root = registry.create()
                 child = registry.create(parent_session_id=root.session.id)
                 emitted = 0

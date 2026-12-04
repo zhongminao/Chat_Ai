@@ -5,7 +5,7 @@ from pathlib import Path
 from .session import Session
 
 
-def save(session: Session, run_id: str, content: str, workspace: Path) -> tuple[Path, str]:
+def save(session: Session, run_id: str, content: str) -> tuple[Path, str]:
     images = session.images
     requests = {}
     for event in session.events.read():
@@ -18,7 +18,7 @@ def save(session: Session, run_id: str, content: str, workspace: Path) -> tuple[
                 url = images.url(image)
                 sources = {str(images.root / f"{image['id']}.{image['extension']}")}
                 if source := requests.get(event["callId"], {}).get("path"):
-                    sources.update({source, str((workspace / source).resolve())})
+                    sources.update({source, str((session.workspace / source).resolve())})
                 for source in sources:
                     content = content.replace(f"]({source})", f"]({url})").replace(f"](<{source}>)", f"]({url})")
     # Only explicit Markdown references opt an image into the report.

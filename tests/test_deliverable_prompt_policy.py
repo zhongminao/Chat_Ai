@@ -14,8 +14,9 @@ class DeliverablePromptPolicyTests(unittest.TestCase):
         config = load(ROOT / 'config.yaml')
         for metadata in ({}, {'parent_session_id': 'parent'}):
             with self.subTest(role='child' if metadata else 'main'):
-                prompt = build_state(config, metadata, [])['messages'][0]['content']
-                self.assertIn(str(config.workspace.resolve()), prompt)
+                workspace = config.storage_dir / 'sessions' / 'example' / 'workspace'
+                prompt = build_state(config, metadata, [], workspace)['messages'][0]['content']
+                self.assertIn(str(workspace), prompt)
                 if metadata:
                     for rule in ('resolved paths remain inside this workspace',
                                  'A directory is not a file link', 'outside paths are plain text',

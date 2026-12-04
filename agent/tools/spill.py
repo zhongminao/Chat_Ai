@@ -115,7 +115,6 @@ def spill_tool_output(
     tail_lines: int,
     max_line_chars: int,
     workspace: Path,
-    session_id: str,
     directory: str = ".spill",
     max_inline_chars: int = 20000,
     max_preview_chars: int = 24000,
@@ -173,7 +172,7 @@ def spill_tool_output(
         excerpt = _bounded("\n".join(parts), max_preview_chars - 200)
 
     try:
-        root = (resolve_spill_directory(workspace, directory) / session_id).resolve()
+        root = resolve_spill_directory(workspace, directory)
         identifier = uuid.uuid4().hex
         path = root / f"{identifier}.log"
         relative = path.relative_to(workspace.resolve())

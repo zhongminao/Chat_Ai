@@ -21,7 +21,7 @@ class AgentStateTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
-        config = replace(load(), approval_mode="full_access", workspace=root, storage_dir=root, mcp={}, max_rounds=2)
+        config = replace(load(), approval_mode="full_access", storage_dir=root, mcp={}, max_rounds=2)
         self.registry = SessionRegistry(config)
         self.clients = patch('agent.model.catalog.ModelCatalog.get_binding', return_value=(object(), object()))
         self.runtime_factory = self.clients.start()
@@ -230,7 +230,7 @@ class AgentStateTests(unittest.TestCase):
                 self.assertEqual(self.agent.state['messages'], expected)
                 self.assertEqual(self.agent.state['execution']['status'], 'failed')
                 self.assertEqual(restore_model_messages(records, expected[0]), expected)
-                self.assertEqual(build_state(self.registry.config, self.session.meta, records)['messages'], expected)
+                self.assertEqual(build_state(self.registry.config, self.session.meta, records, self.session.session.workspace)['messages'], expected)
 
                 def reply(client, model, messages, schemas, **kwargs):
                     self.assertEqual(messages[:-2], expected)
@@ -273,6 +273,17 @@ class AgentStateTests(unittest.TestCase):
             reopened.store.database.close()
 
 
+    def test_relative_tools_use_each_sessions_workspace(self):
+        other = self.registry.create(parent_session_id=self.session.session.id)
+        for runtime, label in [(self.session, 'main'), (other, 'child')]:
+            workspace = runtime.session.directory / 'workspace'
+            self.assertEqual(runtime.session.workspace, workspace)
+            tools = runtime.agent.tools
+            self.assertEqual(tools.call('bash', {'command': 'pwd'}).strip(), str(workspace))
+            tools.call('write_file', {'path': 'result.txt', 'content': label})
+            self.assertIn(label, tools.call('read_file', {'path': 'result.txt'}))
+        self.assertEqual((self.session.session.workspace / 'result.txt').read_text(), 'main')
+
     def test_large_bash_output_is_saved_and_the_turn_continues(self):
         import shlex
         import sys
@@ -288,7 +299,7 @@ class AgentStateTests(unittest.TestCase):
                 self.assertEqual(messages[-1]["role"], "tool")
                 self.assertIn("[spill]", messages[-1]["content"])
                 self.assertLess(len(messages[-1]["content"]), 12000)
-                path, = (self.agent.workspace / ".spill" / self.session.session.id).glob("*.log")
+                path, = (self.agent.workspace / ".spill").glob("*.log")
                 self.assertEqual(path.read_text(), "x" * 20000 + "\n")
                 yield ModelChunk(content="large output received")
 

@@ -26,6 +26,7 @@ class SessionRuntime:
         self.registry = registry
         self.bus = EventBus()
         self.session = registry.store.open(session_id, self.bus.publish)
+        self.session.workspace.mkdir(exist_ok=True)
         self.meta = registry.store.metadata(session_id)
         records = self.session.events.read()
         self.parent_session_id = self.meta.get("parent_session_id")
@@ -58,7 +59,8 @@ class SessionRuntime:
     def state(self) -> AgentState:
         with self._state_lock:
             if self._state is None:
-                self._state = build_state(self.registry.config, self.meta, self.session.events.read(), self.registry.catalog)
+                self._state = build_state(self.registry.config, self.meta, self.session.events.read(),
+                                          self.session.workspace, self.registry.catalog)
             return self._state
 
     def apply(self, update: StateUpdate) -> None:
@@ -138,7 +140,7 @@ class SessionRuntime:
         return True
 
     def submitted(self, content: str, run_id: str) -> str:
-        path, rendered = reports.save(self.session, run_id, content, self.registry.config.workspace)
+        path, rendered = reports.save(self.session, run_id, content)
         self.apply(transitions.report_saved(self.state, rendered, str(path)))
         self.session.events.append("report.submitted", runId=run_id, content=rendered, result_path=str(path))
         return rendered

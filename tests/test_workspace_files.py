@@ -7,6 +7,7 @@ from urllib.parse import quote
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from agent.storage.session import SessionStore
 from agent.web.workspace_files import workspace_file_router
 
 
@@ -15,11 +16,14 @@ class WorkspaceFileTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name)
-        self.workspace = self.base / "workspace"
+        self.store = SessionStore(self.base)
+        self.addCleanup(self.store.database.close)
+        self.session = self.store.create()
+        self.workspace = self.session.workspace
         self.workspace.mkdir()
         self.app = FastAPI()
         self.app.get("/api/ping")(lambda: {"ok": True})
-        self.app.include_router(workspace_file_router(self.workspace))
+        self.app.include_router(workspace_file_router(self.store))
         self.client = TestClient(self.app)
         self.addCleanup(self.client.close)
 
@@ -64,8 +68,16 @@ class WorkspaceFileTests(unittest.TestCase):
         outside.write_text("secret", encoding="utf-8")
         (self.workspace / "escape.md").symlink_to(outside)
         (self.workspace / "outside").symlink_to(self.base, target_is_directory=True)
+        other = self.store.create()
+        other.workspace.mkdir()
+        (other.workspace / "secret.md").write_text("other session")
+        (self.workspace / "other").symlink_to(other.workspace, target_is_directory=True)
+        orphan = self.store.root / "not-a-session" / "workspace"
+        orphan.mkdir(parents=True)
+        (orphan / "secret.md").write_text("orphan")
         for url in [self.url(), self.url("folder"), self.url("missing.md"),
-                    str(outside), self.url("escape.md"), self.url("outside/secret.md"),
+                    str(outside), str(self.session.events.path), str(orphan / "secret.md"),
+                    self.url("escape.md"), self.url("outside/secret.md"), self.url("other/secret.md"),
                     self.url() + "/%2e%2e/secret.md", self.url() + "/%2F" + str(outside).lstrip("/"),
                     self.url() + "/bad%00.md"]:
             with self.subTest(url=url):

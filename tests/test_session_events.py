@@ -31,7 +31,7 @@ def decode(frame):
 class SessionEventsTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.config = replace(load(), workspace=Path(self.temp.name), storage_dir=Path(self.temp.name), mcp={})
+        self.config = replace(load(), storage_dir=Path(self.temp.name), mcp={})
         self.registry = SessionRegistry(self.config)
         self.runtime = self.registry.create()
         self.addCleanup(self.close)

@@ -137,7 +137,7 @@ def _package(
 
 
 def search_resources(
-    workspace: Path,
+    skills_root: Path,
     query: str,
     resource_type: str = "skill",
     top_k: int = 5,
@@ -158,7 +158,7 @@ def search_resources(
             "message": "knowledge index is not configured yet",
         }, ensure_ascii=False, indent=2)
 
-    skills_root = (workspace.parent / "skills").resolve()
+    skills_root = skills_root.resolve()
     if not skills_root.is_dir():
         return json.dumps({
             "resource_type": "skill",

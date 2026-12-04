@@ -11,12 +11,12 @@ from agent.tools.search import search_resources
 
 
 PROJECT = Path(__file__).resolve().parents[1]
-WORKSPACE = PROJECT / 'workspace'
+SKILLS = PROJECT / "skills"
 
 
 class PdfRoutingTests(unittest.TestCase):
     def hits(self, query, top_k=5):
-        return json.loads(search_resources(WORKSPACE, query, top_k=top_k))['results']
+        return json.loads(search_resources(SKILLS, query, top_k=top_k))['results']
 
     def test_reading_stays_with_pdf_reader(self):
         for query in ('读取 PDF 并总结', '提取 PDF 文字', '扫描件 OCR 识别', '读取 report.pdf'):
@@ -54,26 +54,24 @@ class PdfRoutingTests(unittest.TestCase):
     def test_only_weak_overlap_is_not_enough_to_return_a_skill(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            ws = root / 'workspace'
-            ws.mkdir()
-            skill = root / 'skills' / 'irrelevant'
+            skills = root / 'skills'
+            skill = skills / 'irrelevant'
             skill.mkdir(parents=True)
             (skill / 'manifest.yaml').write_text('name: irrelevant\ndescription: occasional report pdf\n', encoding='utf-8')
             (skill / 'SKILL.md').write_text('Unrelated notes', encoding='utf-8')
-            self.assertEqual(json.loads(search_resources(ws, 'PDF'))['results'], [])
+            self.assertEqual(json.loads(search_resources(skills, 'PDF'))['results'], [])
 
     def test_default_returns_multiple_real_matches_when_available(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            ws = root / 'workspace'
-            ws.mkdir()
+            skills = root / 'skills'
             for name, intent in [('first', 'make chart'), ('second', 'chart')]:
-                skill = root / 'skills' / name
+                skill = skills / name
                 skill.mkdir(parents=True)
                 (skill / 'manifest.yaml').write_text(
                     'name: ' + name + '\ntriggers:\n  intents: [' + intent + ']\n', encoding='utf-8')
                 (skill / 'SKILL.md').write_text('Relevant', encoding='utf-8')
-            result = json.loads(search_resources(ws, 'make chart'))['results']
+            result = json.loads(search_resources(skills, 'make chart'))['results']
             self.assertEqual(len(result), 2)
             self.assertEqual(result[0]['skill_id'], 'first')
 

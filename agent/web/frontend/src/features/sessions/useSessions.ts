@@ -95,7 +95,7 @@ export function useSessions() {
 
   async function remove(id: string) {
     if (deleting || updatingRef.current || !window.confirm(
-      '删除这个会话及其所有子会话？聊天记录、图片和报告将一并删除，无法恢复。若主会话或子任务正在运行，请先停止。')) return;
+      '删除这个会话及其所有子会话？聊天记录、图片、报告和工作区文件将一并删除，无法恢复。若主会话或子任务正在运行，请先停止。')) return;
     setDeleting(id); setError(null);
     try {
       await api.deleteSession(id);

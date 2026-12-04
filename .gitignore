@@ -23,7 +23,7 @@ workspace/
 .idea/
 .DS_Store
 Thumbs.db
-
+/workflow
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/

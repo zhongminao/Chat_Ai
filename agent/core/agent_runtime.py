@@ -22,7 +22,6 @@ class AgentRuntime:
         self,
         state: AgentState,
         catalog: ModelCatalog,
-        session_id: str,
         spill: dict[str, int | bool | str],
         workspace: Path,
         log: EventLog,
@@ -41,7 +40,6 @@ class AgentRuntime:
         self.state = state
         self.control = control
         self.catalog = catalog
-        self.session_id = session_id
         self.spill = spill
         self.max_rounds = max_rounds
         self.context_config = context_config

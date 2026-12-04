@@ -1,5 +1,4 @@
 # CLI 与 Web 共用的项目配置。
-workspace: ./workspace
 storage_dir: ./storage
 providers_file: ./agent/model/providers/providers.yaml
 

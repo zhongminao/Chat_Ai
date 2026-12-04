@@ -11,6 +11,7 @@ from agent.tools.search import search_resources
 
 
 PROJECT = Path(__file__).resolve().parents[1]
+SKILLS = PROJECT / "skills"
 WORKSPACE = PROJECT / "workspace"
 SKILLS = PROJECT / "skills"
 STAGED = WORKSPACE / "skill_scout/staged/video-zenstory-video-recap-skills"
@@ -40,7 +41,7 @@ def sha256(path):
 
 class VideoSkillSearchTests(unittest.TestCase):
     def search(self, query):
-        return json.loads(search_resources(WORKSPACE, query, top_k=10))["results"]
+        return json.loads(search_resources(SKILLS, query, top_k=10))["results"]
 
     def test_each_specialist_is_first_hit_in_chinese_and_english(self):
         for suffix, queries in CASES.items():

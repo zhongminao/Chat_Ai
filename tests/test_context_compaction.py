@@ -162,7 +162,7 @@ class CompactionRuntimeTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
-        self.config = replace(load(), approval_mode="full_access", workspace=root, storage_dir=root, mcp={},
+        self.config = replace(load(), approval_mode="full_access", storage_dir=root, mcp={},
             context={**load().context, "enabled": True, "trigger_tokens": 100})
         self.registry = SessionRegistry(self.config)
         self.binding = patch("agent.model.catalog.ModelCatalog.get_binding", return_value=(object(), object()))
@@ -221,7 +221,7 @@ class CompactionRuntimeTests(unittest.TestCase):
         self.assertEqual(measured[0]["limitTokens"], 100)
         checkpoint = next(event for event in records if event["type"] == "context.compacted")
         self.assertGreater(measured[0]["seq"], checkpoint["seq"])
-        restored = build_state(self.config, {}, records)
+        restored = build_state(self.config, {}, records, self.runtime.session.workspace)
         self.assertEqual(restored["messages"], self.agent.state["messages"])
         self.assertEqual(self.agent.state["execution"]["status"], "completed")
         self.assertIn("new", [m.get("content") for m in restore_display_messages(records)])
@@ -264,7 +264,7 @@ class CompactionRuntimeTests(unittest.TestCase):
                 records = self.runtime.session.events.read()
                 saved = [e for e in records if e["type"] == "context.compacted"][-1]
                 self.assertEqual(saved["afterTokens"], count)
-                self.assertEqual(build_state(self.config, {}, records)["messages"], self.agent.state["messages"])
+                self.assertEqual(build_state(self.config, {}, records, self.runtime.session.workspace)["messages"], self.agent.state["messages"])
 
     def test_over_threshold_without_history_reaches_model_service(self):
         self.agent.state["messages"] = self.agent.state["messages"][:1]

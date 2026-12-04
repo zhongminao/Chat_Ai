@@ -23,14 +23,14 @@ class SpillTests(unittest.TestCase):
         return spill_tool_output(self.text, **{
             'enabled': True, 'max_inline_lines': 2,
             'head_lines': 2, 'tail_lines': 2, 'max_line_chars': 30,
-            'workspace': self.workspace, 'session_id': 'session', **options,
+            'workspace': self.workspace, **options,
         })
 
     def test_saved_output_and_line_ranges(self):
         for directory in ['.spill', 'logs/output', str(self.workspace / 'absolute')]:
             with self.subTest(directory=directory):
                 result = self.spill(directory=directory)
-                path, = (self.workspace / directory / 'session').glob('*.log')
+                path, = (self.workspace / directory).glob('*.log')
                 relative = str(path.relative_to(self.workspace))
                 self.assertIn(relative, result)
                 self.assertIn('lines 1-2 of 9', result)
@@ -51,10 +51,10 @@ class SpillTests(unittest.TestCase):
     def test_long_single_line_spills(self):
         result = spill_tool_output('a' * 500, enabled=True, max_inline_lines=100,
                                    head_lines=1, tail_lines=1, max_line_chars=30,
-                                   workspace=self.workspace, session_id='session')
+                                   workspace=self.workspace)
         self.assertIn('lines 1-1 of 1', result)
         self.assertNotIn('a' * 500, result)
-        path, = (self.workspace / '.spill' / 'session').glob('*.log')
+        path, = (self.workspace / '.spill').glob('*.log')
         self.assertEqual(path.read_text(), 'a' * 500)
 
     def test_small_or_disabled_output_does_not_create_spill_files(self):
@@ -141,9 +141,9 @@ class SpillTests(unittest.TestCase):
         result = spill_tool_output(
             "raw" * 10000, enabled=True, max_inline_lines=2, head_lines=1,
             tail_lines=1, max_line_chars=3000, workspace=self.workspace,
-            session_id="session", preview="search", sections=sections)
+            preview="search", sections=sections)
         self.assertNotIn("excerpt-11", result)
-        path, = (self.workspace / ".spill/session").glob("*.index.txt")
+        path, = (self.workspace / ".spill").glob("*.index.txt")
         self.assertIn("excerpt-12", path.read_text())
         self.assertLessEqual(len(result), 24000)
 
@@ -154,7 +154,7 @@ class SpillTests(unittest.TestCase):
         raw = "all original 50 results"
         result = spill_tool_output(
             raw, enabled=True, max_inline_lines=500, head_lines=1, tail_lines=1,
-            max_line_chars=3000, workspace=self.workspace, session_id="session",
+            max_line_chars=3000, workspace=self.workspace,
             preview="search", sections=sections, detail_limit=6)
         for i in range(1, 7):
             self.assertIn(f"DETAIL-{i}\n", result)
@@ -163,7 +163,7 @@ class SpillTests(unittest.TestCase):
             self.assertNotIn(f"DETAIL-{i}\n", result)
             self.assertIn(f"BRIEF-{i}\n", result)
         self.assertNotIn("FULL-BODY", result)
-        saved, = (self.workspace / ".spill/session").glob("*.log")
+        saved, = (self.workspace / ".spill").glob("*.log")
         self.assertEqual(saved.read_text(), raw)
         view, = saved.parent.glob("*.view.txt")
         index, = saved.parent.glob("*.index.txt")
@@ -184,7 +184,7 @@ class SpillTests(unittest.TestCase):
     def test_web_preview_disabled_or_save_failure_still_does_not_expose_bodies(self):
         sections = [TextSection("[R1] title\nURL：https://example.com", "detail", "PRIVATE FULL BODY", "brief")]
         options = dict(max_inline_lines=500, head_lines=1, tail_lines=1, max_line_chars=3000,
-                       workspace=self.workspace, session_id="session", preview="search",
+                       workspace=self.workspace, preview="search",
                        sections=sections, detail_limit=1, max_preview_chars=512)
         disabled = spill_tool_output("raw", enabled=False, **options)
         self.assertNotIn("PRIVATE FULL BODY", disabled)
@@ -200,7 +200,7 @@ class SpillTests(unittest.TestCase):
     def test_web_briefs_are_redacted(self):
         result = spill_tool_output("raw", enabled=True, max_inline_lines=500,
                                   head_lines=1, tail_lines=1, max_line_chars=3000,
-                                  workspace=self.workspace, session_id="session", preview="search",
+                                  workspace=self.workspace, preview="search",
                                   sections=[TextSection("[R1]", "detail", "body", "password=hidden")],
                                   detail_limit=1, max_preview_chars=512)
         self.assertNotIn("hidden", result)

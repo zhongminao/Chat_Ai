@@ -14,7 +14,7 @@ class MailboxTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.registry = SessionRegistry(replace(load(), storage_dir=Path(self.temp.name),
-                                                workspace=Path(self.temp.name), mcp={}))
+                                                mcp={}))
         self.root = self.registry.create()
         self.a = self.registry.create(parent_session_id=self.root.session.id)
         self.b = self.registry.create(parent_session_id=self.root.session.id)

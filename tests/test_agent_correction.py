@@ -24,7 +24,7 @@ def calls(*items):
 class AgentCorrectionTests(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.registry = SessionRegistry(replace(load(), storage_dir=root / 'storage', workspace=root,
+        self.registry = SessionRegistry(replace(load(), storage_dir=root / 'storage',
                                                 mcp={}, context={'enabled': False}, approval_mode='full_access'))
         self.main = self.registry.create()
         self.child = self.registry.create(parent_session_id=self.main.session.id)

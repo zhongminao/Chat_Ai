@@ -9,7 +9,7 @@ from agent.tools.search import search_resources
 
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKSPACE = ROOT / "workspace"
+SKILLS = ROOT / "skills"
 SKILLS = ROOT / "skills"
 CASES = [
     ("wshobson-agents__accessibility-compliance", "WCAG 2.2 accessibility audit", "无障碍合规审查"),
@@ -34,7 +34,7 @@ class UIDesignSkillSearchTests(unittest.TestCase):
 
 def check_design_skill_searches_in_english_and_chinese_not_pdf(skill_id, english, chinese):
     for query in (english, chinese):
-        result = json.loads(search_resources(WORKSPACE, query, top_k=10))["results"]
+        result = json.loads(search_resources(SKILLS, query, top_k=10))["results"]
         assert result, query
         # A later registered WCAG audit specialist can outrank the general
         # accessibility guide; both remain available for the model to choose.
@@ -72,6 +72,6 @@ def check_design_skill_manifests_and_upstream_attributions_are_present():
 
 
 def check_pdf_is_only_pdf_skill_and_does_not_route_to_ui_design():
-    results = json.loads(search_resources(WORKSPACE, "读取 report.pdf 提取 PDF 文字", top_k=10))["results"]
+    results = json.loads(search_resources(SKILLS, "读取 report.pdf 提取 PDF 文字", top_k=10))["results"]
     assert results[0]["skill_id"] == "pdf_reader"
     assert not {entry[0] for entry in CASES} & {result["skill_id"] for result in results}

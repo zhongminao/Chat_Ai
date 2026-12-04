@@ -98,7 +98,7 @@ class NewSessionModelTests(unittest.TestCase):
 
     def test_choice_is_persisted_and_does_not_change_existing_or_child_sessions(self):
         registry = SessionRegistry(replace(load(), providers_file=self.path,
-                                          workspace=self.root, storage_dir=self.root, mcp={}))
+                                          storage_dir=self.root, mcp={}))
         registry.catalog = self.catalog
         self.discover(**{'local-ready': ['local']})
         runtimes = []

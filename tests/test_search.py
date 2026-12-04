@@ -13,8 +13,7 @@ class SearchResourcesTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.project = Path(self.temp.name)
-        self.workspace = self.project / "workspace"
-        self.workspace.mkdir()
+        self.skills_root = self.project / "skills"
         skill = self.project / "skills" / "pdf_reader"
         (skill / "scripts").mkdir(parents=True)
         (skill / "references").mkdir()
@@ -36,7 +35,7 @@ class SearchResourcesTests(unittest.TestCase):
         (skill / "scripts/pdf_extract.sh").write_text("#!/bin/sh\n", encoding="utf-8")
 
     def test_default_searches_skills_and_returns_usage(self):
-        value = json.loads(search_resources(self.workspace, "读取 report.pdf"))
+        value = json.loads(search_resources(self.skills_root, "读取 report.pdf"))
         self.assertEqual(value["resource_type"], "skill")
         self.assertEqual(value["results"][0]["skill_id"], "pdf_reader")
         self.assertIn("extension:.pdf", value["results"][0]["match_reasons"])
@@ -47,22 +46,22 @@ class SearchResourcesTests(unittest.TestCase):
         package = self.project / "skills/reader with spaces"
         (self.project / "skills/pdf_reader").rename(package)
         (package / "SKILL.md").write_text("{{python}} {{skill_dir}}/scripts/pdf_extract.sh", encoding="utf-8")
-        value = json.loads(search_resources(self.workspace, "读取 report.pdf"))
+        value = json.loads(search_resources(self.skills_root, "读取 report.pdf"))
         usage = value["results"][0]["usage"]
         self.assertEqual(shlex.split(usage), [sys.executable, str(package / "scripts/pdf_extract.sh")])
         self.assertNotIn("{{", usage)
 
     def test_alias_matches_and_excluded_intent_does_not(self):
-        value = json.loads(search_resources(self.workspace, "读取扫描件中的文字"))
+        value = json.loads(search_resources(self.skills_root, "读取扫描件中的文字"))
         self.assertEqual(value["results"][0]["skill_id"], "pdf_reader")
         self.assertIn("alias:扫描件", value["results"][0]["match_reasons"])
         self.assertFalse(any(reason in {"term:扫", "term:描", "term:件"}
                              for reason in value["results"][0]["match_reasons"]))
-        excluded = json.loads(search_resources(self.workspace, "PDF 编辑"))
+        excluded = json.loads(search_resources(self.skills_root, "PDF 编辑"))
         self.assertEqual(excluded["results"], [])
 
     def test_search_json_is_multiline_and_parseable(self):
-        text = search_resources(self.workspace, "report.pdf")
+        text = search_resources(self.skills_root, "report.pdf")
         self.assertGreater(len(text.splitlines()), 10)
         value = json.loads(text)
         self.assertEqual(value["results"][0]["skill_id"], "pdf_reader")
@@ -75,13 +74,13 @@ class SearchResourcesTests(unittest.TestCase):
         (skill / "manifest.yaml").write_text(
             "name: host\ntriggers:\n  intents: [部署环境]\n", encoding="utf-8")
         (skill / "SKILL.md").write_text("Host setup", encoding="utf-8")
-        rows = json.loads(search_resources(self.workspace, "部署 环境 配置 系统信息"))["results"]
+        rows = json.loads(search_resources(self.skills_root, "部署 环境 配置 系统信息"))["results"]
         self.assertEqual([row["skill_id"] for row in rows], ["host"])
         self.assertIn("intent:部署环境", rows[0]["match_reasons"])
-        self.assertEqual(json.loads(search_resources(self.workspace, "部署 软件环境"))["results"], [])
+        self.assertEqual(json.loads(search_resources(self.skills_root, "部署 软件环境"))["results"], [])
 
     def test_knowledge_scope_is_reserved_without_affecting_skill_search(self):
-        value = json.loads(search_resources(self.workspace, "产品知识", "knowledge"))
+        value = json.loads(search_resources(self.skills_root, "产品知识", "knowledge"))
         self.assertEqual(value["results"], [])
         self.assertIn("not configured", value["message"])
 

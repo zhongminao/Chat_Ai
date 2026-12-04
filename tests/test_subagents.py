@@ -38,7 +38,7 @@ class SubagentTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
-        self.config = replace(load(), approval_mode="full_access", workspace=self.root, storage_dir=self.root, mcp={}, max_rounds=12)
+        self.config = replace(load(), approval_mode="full_access", storage_dir=self.root, mcp={}, max_rounds=12)
         self.registry = SessionRegistry(self.config)
         self.releases = []
         self.clients = patch('agent.model.catalog.ModelCatalog.get_binding', return_value=(object(), object()))
@@ -225,7 +225,7 @@ class SubagentTests(unittest.TestCase):
 
         def stream(client, model, messages, schemas, **kwargs):
             observed.append(list(messages))
-            self.assertEqual(messages[0]['content'], f'child instructions {self.root}')
+            self.assertEqual(messages[0]['content'], f'child instructions {child.session.workspace}')
             self.assertNotIn('delegate', [s['function']['name'] for s in schemas])
             self.assertIn('watch', [s['function']['name'] for s in schemas])
             if len(observed) == 1:
@@ -281,22 +281,22 @@ class SubagentTests(unittest.TestCase):
         self.assertEqual(len(self.registry.items), count)
 
     def test_report_read_images_are_only_included_when_referenced(self):
-        session = self.registry.store.create()
-        image_path = self.root / 'image.png'
+        session = self.registry.create().session
+        image_path = session.workspace / 'image.png'
         Image.new('RGB', (20, 20)).save(image_path)
         store = session.images
         image = store.add_file(image_path)
-        session.events.append('tool.requested', runId='run', callId='read', arguments={'path': str(image_path)})
+        session.events.append('tool.requested', runId='run', callId='read', arguments={'path': image_path.name})
         session.events.append('tool.completed', runId='run', callId='read', model_images=[image])
         from agent.storage.reports import save
         for reference in (f'![plot]({image_path})', store.markdown(image)):
             with self.subTest(reference=reference):
-                path, content = save(session, 'run', reference, self.root)
+                path, content = save(session, 'run', reference)
                 self.assertIn(f']({store.url(image)})', content)
                 self.assertEqual(content.count(']('), 1)
                 self.assertEqual(content.count('<!-- image_file:'), 1)
                 self.assertEqual(path.read_text().strip(), content)
-        _, content = save(session, 'run', 'Only inspected, no image requested.', self.root)
+        _, content = save(session, 'run', 'Only inspected, no image requested.')
         self.assertEqual(content, 'Only inspected, no image requested.')
 
     def test_report_mcp_images_require_explicit_markdown(self):
@@ -306,9 +306,9 @@ class SubagentTests(unittest.TestCase):
         image = session.images.add_file(image_path)
         session.events.append('tool.completed', runId='run', callId='mcp', model_images=[image])
         from agent.storage.reports import save
-        _, content = save(session, 'run', 'MCP result', self.root)
+        _, content = save(session, 'run', 'MCP result')
         self.assertEqual(content, 'MCP result')
-        _, content = save(session, 'run', session.images.markdown(image), self.root)
+        _, content = save(session, 'run', session.images.markdown(image))
         self.assertEqual(content.count(session.images.markdown(image)), 1)
         self.assertEqual(content.count('<!-- image_file:'), 1)
 
@@ -319,7 +319,7 @@ class SubagentTests(unittest.TestCase):
         image = session.images.add_file(image_path)
         session.events.append('tool.completed', runId='run', callId='mcp', model_images=[])
         from agent.storage.reports import save
-        _, content = save(session, 'run', session.images.markdown(image), self.root)
+        _, content = save(session, 'run', session.images.markdown(image))
         self.assertEqual(content.count(session.images.markdown(image)), 1)
         self.assertEqual(content.count('<!-- image_file:'), 1)
 

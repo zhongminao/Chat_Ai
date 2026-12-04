@@ -14,6 +14,7 @@ from agent.tools.search import search_resources
 
 
 ROOT = Path(__file__).resolve().parents[1]
+SKILLS = ROOT / "skills"
 WORKSPACE = ROOT / "workspace"
 SKILLS = ROOT / "skills"
 CATALOG = WORKSPACE / "skill_scout/staged/github-awesome-copilot/catalog.json"
@@ -39,7 +40,7 @@ class ProductSkillSearchTests(unittest.TestCase):
         for skill_id, queries in CASES.items():
             for query in queries:
                 with self.subTest(skill_id=skill_id, query=query):
-                    hits = json.loads(search_resources(WORKSPACE, query, top_k=10))["results"]
+                    hits = json.loads(search_resources(SKILLS, query, top_k=10))["results"]
                     self.assertTrue(hits)
                     self.assertEqual(hits[0]["skill_id"], skill_id)
                     self.assertEqual(hits[0]["instructions_path"],

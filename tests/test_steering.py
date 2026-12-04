@@ -28,7 +28,7 @@ class SteeringTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
-        self.registry = SessionRegistry(replace(load(), storage_dir=self.root / 'storage', workspace=self.root,
+        self.registry = SessionRegistry(replace(load(), storage_dir=self.root / 'storage',
             mcp={}, context={'enabled': False}, approval_mode='full_access', max_rounds=5))
         self.main = self.registry.create()
         self.entered, self.release = threading.Event(), threading.Event()

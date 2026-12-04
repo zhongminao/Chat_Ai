@@ -108,7 +108,7 @@ def runtime(session_id: str) -> SessionRuntime:
 
 app.include_router(image_router(session_store))
 app.include_router(file_router(session_store))
-app.include_router(workspace_file_router(registry.config.workspace))
+app.include_router(workspace_file_router(session_store))
 
 
 @app.get("/")

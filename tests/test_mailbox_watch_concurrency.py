@@ -16,7 +16,7 @@ class MailboxWatchConcurrencyTests(unittest.TestCase):
     def test_notify_and_watch_pending_check_do_not_deadlock(self):
         with tempfile.TemporaryDirectory() as directory:
             registry = SessionRegistry(replace(load(), storage_dir=Path(directory),
-                                               workspace=Path(directory), mcp={}))
+                                               mcp={}))
             parent = registry.create()
             child = registry.create(parent_session_id=parent.session.id)
             monitor = registry.monitor(parent.session.id)

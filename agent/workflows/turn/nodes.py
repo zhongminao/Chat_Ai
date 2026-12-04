@@ -275,7 +275,7 @@ def _run_tool(agent, context, run_id, call):
         head_lines=int(agent.spill.get("head_lines", 10)),
         tail_lines=int(agent.spill.get("tail_lines", 10)),
         max_line_chars=int(agent.spill.get("max_line_chars", 200)),
-        workspace=agent.workspace, session_id=agent.session_id,
+        workspace=agent.workspace,
         directory=str(agent.spill.get("directory", ".spill")),
     )
     _tool_result(agent, run_id, call, result, output.model_images)

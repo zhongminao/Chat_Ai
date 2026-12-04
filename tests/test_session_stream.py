@@ -21,7 +21,7 @@ class SessionStreamTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
-        self.registry = SessionRegistry(replace(load(), workspace=root, storage_dir=root, mcp={}))
+        self.registry = SessionRegistry(replace(load(), storage_dir=root, mcp={}))
         self.runtimes = []
         self.addCleanup(self.close_registry)
         self.stopping = threading.Event()

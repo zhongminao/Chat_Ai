@@ -1,18 +1,19 @@
-"""Read-only HTTP access to files under the configured workspace."""
+"""Read-only HTTP access to files under a session workspace."""
 import mimetypes
-from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
+from ..storage.session import SessionStore
 
-def workspace_file_router(workspace: Path) -> APIRouter:
-    root = workspace.resolve()
-    router = APIRouter(prefix=root.as_posix().rstrip("/"))
 
-    @router.api_route("/{file_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
-    def content(file_path: str):
+def workspace_file_router(store: SessionStore) -> APIRouter:
+    router = APIRouter(prefix=store.root.as_posix())
+
+    @router.api_route("/{session_id}/workspace/{file_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+    def content(session_id: str, file_path: str):
         try:
+            root = store.path(session_id) / "workspace"
             path = (root / file_path).resolve()
             if not path.is_relative_to(root) or not path.is_file():
                 raise HTTPException(404, "Workspace file not found")

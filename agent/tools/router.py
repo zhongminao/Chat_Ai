@@ -2,6 +2,7 @@ import hashlib
 import json
 from copy import deepcopy
 from dataclasses import replace
+from pathlib import Path
 from urllib.parse import urlsplit
 from typing import Any
 
@@ -16,6 +17,9 @@ from .schema import ASK_USER_SCHEMA, DELEGATE_SCHEMA, WATCH_SCHEMA, INSPECT_AGEN
 from .search import search_resources
 from .search_output import DEFAULT_CONTEXT_CHARS, resource_search_output, web_search_output
 from . import mailbox
+
+
+SKILLS_ROOT = Path(__file__).resolve().parents[2] / "skills"
 
 
 class ToolRouter:
@@ -135,7 +139,7 @@ class ToolRouter:
             if name == "enable_mcp":
                 return self.enable_mcp(**arguments)
             if name == "search_resources":
-                return resource_search_output(search_resources(self.workspace, **arguments), arguments["query"])
+                return resource_search_output(search_resources(SKILLS_ROOT, **arguments), arguments["query"])
             if name in {"delegate", "watch", "submit"}:
                 handler = getattr(self, name)
                 if handler is None:

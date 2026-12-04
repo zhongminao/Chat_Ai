@@ -5,7 +5,6 @@ from pathlib import Path
 
 from ..model.catalog import ModelCatalog
 from ..tools.approval import MODES
-from ..tools.spill import resolve_spill_directory
 from ..tools.search_output import DEFAULT_CONTEXT_CHARS
 
 
@@ -16,7 +15,6 @@ DEFAULT_CONFIG = PROJECT_ROOT / "config.yaml"
 @dataclass(frozen=True)
 class Config:
     model: dict[str, str]
-    workspace: Path
     storage_dir: Path
     providers_file: Path
     spill: dict[str, int | bool | str]
@@ -77,14 +75,16 @@ def load(path: Path | None = None) -> Config:
     context["prompt_file"] = _path(root, context.get("prompt_file", "prompts/context_compaction.md"))
     if context["enabled"] and not context["prompt_file"].is_file():
         raise ValueError("config.yaml: context.prompt_file 不存在")
-    workspace = _path(root, data.get("workspace", "."))
     spill = dict(data.get("spill") or {})
     for key, default in (("max_inline_chars", 20000), ("max_preview_chars", 24000)):
         value = spill.get(key, default)
         if type(value) is not int or value < 512:
             raise ValueError(f"config.yaml: spill.{key} 必须为不小于 512 的整数")
     if spill.get("enabled", True):
-        resolve_spill_directory(workspace, spill.get("directory", ".spill"))
+        directory = spill.get("directory", ".spill")
+        if (not isinstance(directory, str) or not directory.strip()
+                or Path(directory).expanduser().is_absolute() or ".." in Path(directory).parts):
+            raise ValueError("config.yaml: spill.directory 必须为工作区内的相对路径")
     read_file = dict(data.get("read_file") or {})
     for key, minimum in (("limit", 1), ("max_line_chars", 12)):
         value = read_file.get(key, 50 if key == "limit" else 3000)
@@ -110,7 +110,6 @@ def load(path: Path | None = None) -> Config:
 
     return Config(
         model=catalog.default().as_dict(),
-        workspace=workspace,
         storage_dir=storage_dir,
         providers_file=providers_file,
         spill=spill,

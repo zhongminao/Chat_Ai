@@ -14,7 +14,7 @@ from agent.tools.search import search_resources
 
 PROJECT = Path(__file__).resolve().parents[1]
 SKILLS = PROJECT / "skills"
-WORKSPACE = PROJECT / "workspace"
+SKILLS = PROJECT / "skills"
 SKILL_NAMES = (
     "office_docx", "office_xlsx", "office_pptx", "convert_word_to_md", "markdown_to_docx",
 )
@@ -22,7 +22,7 @@ SKILL_NAMES = (
 
 class OfficeSkillSearchTests(unittest.TestCase):
     def search(self, query):
-        return json.loads(search_resources(WORKSPACE, query, top_k=10))["results"]
+        return json.loads(search_resources(SKILLS, query, top_k=10))["results"]
 
     def test_all_five_have_loadable_manifest_and_local_entrypoint_and_references(self):
         for name in SKILL_NAMES:

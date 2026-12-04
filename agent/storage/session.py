@@ -21,6 +21,10 @@ class Session:
     events: EventLog
     images: ImageStore
 
+    @property
+    def workspace(self) -> Path:
+        return self.directory / "workspace"
+
 
 class SessionStore:
     def __init__(self, root: Path):

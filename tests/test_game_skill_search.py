@@ -16,6 +16,7 @@ from agent.tools.search import search_resources
 
 
 PROJECT = Path(__file__).resolve().parents[1]
+SKILLS = PROJECT / "skills"
 WORKSPACE = PROJECT / "workspace"
 SKILLS = PROJECT / "skills"
 CATALOG = (WORKSPACE / "skill_scout/staged/game-gamedev-skills/catalog.json")
@@ -29,7 +30,7 @@ CASES = {
 
 class GameSkillSearchTests(unittest.TestCase):
     def search(self, text):
-        return json.loads(search_resources(WORKSPACE, text, top_k=10))["results"]
+        return json.loads(search_resources(SKILLS, text, top_k=10))["results"]
 
     def test_specific_english_and_chinese_intents_first_result(self):
         for slug, queries in CASES.items():

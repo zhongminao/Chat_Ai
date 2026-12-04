@@ -16,6 +16,7 @@ class PromptConfigTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        self.workspace = self.root / 'session-data/sessions/example/workspace'
         (self.root / 'prompts').mkdir()
         self.main = self.root / 'prompts/main_agent.md'
         self.child = self.root / 'prompts/child_agent.md'
@@ -43,7 +44,6 @@ class PromptConfigTests(unittest.TestCase):
             'system_prompt_file': './prompts/main_agent.md',
             'child_system_prompt_file': './prompts/child_agent.md',
             'providers_file': './providers.yaml',
-            'workspace': './workspace',
             'storage_dir': './session-data',
         }
 
@@ -59,7 +59,7 @@ class PromptConfigTests(unittest.TestCase):
             'thinking': 'disabled', 'reasoning_effort': 'high',
         })
         self.assertNotIn('model_overrides', Config.__dataclass_fields__)
-        self.assertEqual(build_state(config, {}, [])['model'], config.model)
+        self.assertEqual(build_state(config, {}, [], self.workspace)['model'], config.model)
 
     def test_config_constructs_catalog_with_only_the_providers_path(self):
         with patch('agent.agentsessionstate.config.ModelCatalog') as catalog:
@@ -90,20 +90,20 @@ class PromptConfigTests(unittest.TestCase):
         config = self.config()
         self.assertEqual(config.storage_dir, self.root / "session-data")
         self.assertEqual(config.system_prompt, self.main.read_text(encoding='utf-8').strip())
-        main = build_state(config, {}, [])
-        child = build_state(config, {'parent_session_id': 'parent', 'system_prompt': 'legacy override'}, [])
+        main = build_state(config, {}, [], self.workspace)
+        child = build_state(config, {'parent_session_id': 'parent', 'system_prompt': 'legacy override'}, [], self.workspace)
         self.assertEqual(main['messages'][0]['content'],
-                         '主提示词 '+str(config.workspace)+'，保留 JSON：{"ok": true}')
-        self.assertEqual(child['messages'][0]['content'], 'child '+str(config.workspace))
+                         '主提示词 '+str(self.workspace)+'，保留 JSON：{"ok": true}')
+        self.assertEqual(child['messages'][0]['content'], 'child '+str(self.workspace))
 
     def test_reopening_history_uses_the_current_prompt_file(self):
         config = self.config()
         saved = [{'role': 'system', 'content': 'old prompt'}, {'role': 'user', 'content': 'saved context'}]
         events = [{'type': 'context.compacted', 'messages': saved}]
         self.main.write_text('updated {workspace}', encoding='utf-8')
-        restored = build_state(self.config(), {}, events)
+        restored = build_state(self.config(), {}, events, self.workspace)
         self.assertEqual(restored['messages'], [
-            {'role': 'system', 'content': 'updated '+str(config.workspace)}, *saved[1:]])
+            {'role': 'system', 'content': 'updated '+str(self.workspace)}, *saved[1:]])
 
     def test_missing_blank_and_invalid_utf8_prompt_files_are_rejected(self):
         for value in [None, '', 'missing.md']:
@@ -119,19 +119,16 @@ class PromptConfigTests(unittest.TestCase):
                     self.config()
 
     def test_spill_directory_accepts_workspace_paths_without_creating_them(self):
-        for directory in [".spill", "logs/output", str(self.root / "workspace/.spill")]:
+        for directory in [".spill", "logs/output"]:
             with self.subTest(directory=directory):
                 self.data["spill"] = {"directory": directory}
                 self.assertEqual(self.config().spill["directory"], directory)
-                self.assertFalse((self.root / "workspace").exists())
+                self.assertFalse(self.workspace.exists())
 
     def test_spill_directory_rejects_invalid_and_outside_paths(self):
         outside = self.root / "outside"
         outside.mkdir()
-        workspace = self.root / "workspace"
-        workspace.mkdir()
-        (workspace / "linked").symlink_to(outside, target_is_directory=True)
-        for directory in ["../outside", str(outside), "linked", "", None, 123]:
+        for directory in ["../outside", "logs/../outside", str(outside), "~/.spill", "", None, 123]:
             with self.subTest(directory=directory):
                 self.data["spill"] = {"directory": directory}
                 with self.assertRaisesRegex(ValueError, "spill.directory"):

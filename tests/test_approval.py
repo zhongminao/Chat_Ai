@@ -204,7 +204,7 @@ class ApprovalFlowTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.config = replace(load(), storage_dir=self.root / 'storage', workspace=self.root, mcp={},
+        self.config = replace(load(), storage_dir=self.root / 'storage', mcp={},
                               context={'enabled': False}, approval_mode='audit', max_rounds=3)
         self.registry = SessionRegistry(self.config)
         self.main = self.registry.create()
@@ -236,11 +236,12 @@ class ApprovalFlowTests(unittest.TestCase):
             self.assertEqual(client.get(path + '/approvals').json(), first)
             item = first['pending'][0]
             self.assertEqual(item['sessionId'], child.session.id)
-            self.assertFalse((self.root / 'output.txt').exists())
+            self.assertEqual(item['workspace'], str(child.session.workspace))
+            self.assertFalse((child.session.workspace / 'output.txt').exists())
             self.assertEqual(client.post(path + '/access', json={'mode': 'full_access'}).status_code, 409)
             self.assertEqual(client.post(path + '/approvals/' + item['id'], json={'approved': False}).status_code, 200)
             self.registry.wait()
-            self.assertFalse((self.root / 'output.txt').exists())
+            self.assertFalse((child.session.workspace / 'output.txt').exists())
             self.assertEqual(client.post(path + '/approvals/' + item['id'], json={'approved': True}).status_code, 409)
             self.main.enqueue('write again')
             wait_until(lambda: self.main.approvals.snapshot()['pending'])
@@ -249,32 +250,32 @@ class ApprovalFlowTests(unittest.TestCase):
             self.registry.wait()
             self.assertEqual(client.get(path + '/approvals').json()['pending'], [])
             self.assertEqual(client.post(path + '/approvals/' + cancelled['id'], json={'approved': True}).status_code, 409)
-            self.assertFalse((self.root / 'output.txt').exists())
+            self.assertFalse((self.main.session.workspace / 'output.txt').exists())
 
     def test_cli_approve_reject_stop_and_mode_commands_use_the_same_gate(self):
         with patch('agent.model.catalog.ModelCatalog.get_binding', return_value=(object(), object())), \
              patch('agent.workflows.turn.nodes.stream', side_effect=self.fake_stream), redirect_stdout(io.StringIO()):
             self.main.enqueue('write')
             wait_for_execution(self.registry, self.main, SimpleNamespace(prompt=Mock(return_value='y')))
-            self.assertEqual((self.root / 'output.txt').read_text(), 'approved output')
-            (self.root / 'output.txt').unlink()
+            self.assertEqual((self.main.session.workspace / 'output.txt').read_text(), 'approved output')
+            (self.main.session.workspace / 'output.txt').unlink()
             self.main.enqueue('reject')
             wait_for_execution(self.registry, self.main, SimpleNamespace(prompt=Mock(return_value='n')))
-            self.assertFalse((self.root / 'output.txt').exists())
+            self.assertFalse((self.main.session.workspace / 'output.txt').exists())
             self.main.enqueue('stop')
             wait_for_execution(self.registry, self.main, SimpleNamespace(prompt=Mock(side_effect=KeyboardInterrupt)))
-            self.assertFalse((self.root / 'output.txt').exists())
+            self.assertFalse((self.main.session.workspace / 'output.txt').exists())
             self.assertEqual(self.main.state['execution']['status'], 'cancelled')
             self.main.enqueue('stop by command')
             wait_until(lambda: self.main.approvals.snapshot()['pending'])
             self.assertTrue(handle_approval_command('/stop ' + self.main.session.id, self.main.approvals,
                 lambda identifier: self.registry.get(identifier).stop()))
             self.registry.wait()
-            self.assertFalse((self.root / 'output.txt').exists())
+            self.assertFalse((self.main.session.workspace / 'output.txt').exists())
             self.assertTrue(handle_approval_command('/access full_access', self.main.approvals))
             self.main.enqueue('full access')
             wait_for_execution(self.registry, self.main, SimpleNamespace(prompt=Mock(side_effect=AssertionError)))
-            self.assertTrue((self.root / 'output.txt').exists())
+            self.assertTrue((self.main.session.workspace / 'output.txt').exists())
 
     def test_mode_restores_but_old_pending_permissions_never_restore(self):
         gate = self.main.approvals
@@ -309,16 +310,16 @@ class ApprovalFlowTests(unittest.TestCase):
         def approve(prompt):
             self.assertEqual(threading.get_ident(), owner)
             self.assertIn('批准本次', prompt)
-            self.assertFalse((self.root / 'output.txt').exists())
+            self.assertFalse((self.main.session.workspace / 'output.txt').exists())
             return 'y'
-        with patch('sys.argv', ['chat_ai', '--access', 'audit', 'write a file']), \
+        with patch('sys.argv', ['chat_ai', '--session', self.main.session.id, '--access', 'audit', 'write a file']), \
              patch('agent.cli.main.load', return_value=self.config), \
              patch('agent.cli.main.SessionRegistry', return_value=self.registry), \
              patch('agent.cli.main.PromptSession', return_value=SimpleNamespace(prompt=approve)), \
              patch('agent.model.catalog.ModelCatalog.get_binding', return_value=(object(), object())), \
              patch('agent.workflows.turn.nodes.stream', side_effect=self.fake_stream), redirect_stdout(io.StringIO()):
             main()
-        self.assertEqual((self.root / 'output.txt').read_text(), 'approved output')
+        self.assertEqual((self.main.session.workspace / 'output.txt').read_text(), 'approved output')
 
     @staticmethod
     def pending_until_cancelled(gate, context):

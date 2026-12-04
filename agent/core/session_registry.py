@@ -61,7 +61,7 @@ class SessionRegistry:
             path = Path(submitted.get("result_path", ""))
             if not path.is_file():
                 path, _ = reports.save(session, submitted.get("runId") or str(submitted["seq"]),
-                                       submitted["content"], self.config.workspace)
+                                       submitted["content"])
             return {"status": "completed", "result_path": str(path.resolve())}
         last = next((e for e in reversed(records) if e["type"] in {"turn.failed", "turn.cancelled"}), {})
         return {"status": "cancelled" if last.get("type") == "turn.cancelled" else "failed",

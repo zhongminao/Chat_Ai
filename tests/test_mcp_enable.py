@@ -38,7 +38,7 @@ class LiveMcpTests(unittest.TestCase):
             )
             with (root / 'server.log').open('wb') as output:
                 process = subprocess.Popen([sys.executable, str(script)], stdout=output, stderr=subprocess.STDOUT)
-            config = replace(load(), approval_mode='full_access', workspace=root,
+            config = replace(load(), approval_mode='full_access',
                              storage_dir=root / 'storage', mcp={})
             registry = SessionRegistry(config)
             session = registry.create()
@@ -104,7 +104,7 @@ class McpEnableTests(unittest.TestCase):
         ping = types.Tool(name='ping', input_schema={'type': 'object'})
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            config = replace(load(), approval_mode='full_access', workspace=root, storage_dir=root,
+            config = replace(load(), approval_mode='full_access', storage_dir=root,
                              mcp={'default': {'url': 'http://default/mcp'}}, max_rounds=3)
             registry = SessionRegistry(config)
             session = registry.create()

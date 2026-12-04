@@ -155,7 +155,7 @@ class SessionApiTests(unittest.TestCase):
                     self.assertEqual(response.json()['model'], {
                         'provider': provider, 'name': model, 'reasoning_effort': level, 'thinking': thinking,
                     })
-                    restored = build_state(config, runtime.meta, runtime.session.events.read(), registry.catalog)
+                    restored = build_state(config, runtime.meta, runtime.session.events.read(), runtime.session.workspace, registry.catalog)
                     self.assertEqual(restored['model'], response.json()['model'])
                 self.assertEqual(client.delete(path).status_code, 200)
                 runtime.worker.join(5)

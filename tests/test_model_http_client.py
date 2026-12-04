@@ -194,7 +194,7 @@ providers:
     default_model: test
     models: {{test: {{}}}}
 """)
-            config = replace(load(), approval_mode="full_access", providers_file=providers, workspace=root,
+            config = replace(load(), approval_mode="full_access", providers_file=providers,
                              storage_dir=root, mcp={})
             registry = SessionRegistry(config)
             runtime = registry.create()

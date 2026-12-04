@@ -25,7 +25,7 @@ class WebShutdownTests(unittest.TestCase):
             # All writable paths are temporary; no real storage or API calls.
             (root / 'prompt.md').write_text('Test prompt', encoding='utf-8')
             config = {
-                'workspace': str(root), 'storage_dir': str(root / 'storage'),
+                'storage_dir': str(root / 'storage'),
                 'providers_file': str(ROOT / 'agent/model/providers/providers.yaml'),
                 'system_prompt_file': 'prompt.md', 'child_system_prompt_file': 'prompt.md',
                 'spill': {'enabled': False}, 'mcp': {},

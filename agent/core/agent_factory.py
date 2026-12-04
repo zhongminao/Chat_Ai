@@ -10,7 +10,7 @@ from ..agentsessionstate.message_replay import restore_model_messages
 from ..agentsessionstate.state import AgentState
 
 
-def build_state(config, metadata: dict, records: list[dict], catalog=None) -> AgentState:
+def build_state(config, metadata: dict, records: list[dict], workspace, catalog=None) -> AgentState:
     role = "child" if metadata.get("parent_session_id") else "main"
     catalog = catalog or ModelCatalog(config.providers_file)
     model = metadata.get("model") or catalog.default().as_dict()
@@ -27,7 +27,7 @@ def build_state(config, metadata: dict, records: list[dict], catalog=None) -> Ag
         "role": role,
         "model": target.as_dict(),
         "messages": restore_model_messages(records, {
-            "role": "system", "content": prompt.replace("{workspace}", str(config.workspace.resolve())),
+            "role": "system", "content": prompt.replace("{workspace}", str(workspace)),
         }),
         "execution": None,
     }
@@ -36,6 +36,7 @@ def build_state(config, metadata: dict, records: list[dict], catalog=None) -> Ag
 def build_agent(runtime) -> AgentRuntime:
     registry = runtime.registry
     config = registry.config
+    workspace = runtime.session.workspace
     main = runtime.state["role"] == "main"
     # Configured services load by default; previously enabled ad-hoc URLs are
     # recovered from durable events when this session is reconstructed.
@@ -43,19 +44,19 @@ def build_agent(runtime) -> AgentRuntime:
     for event in runtime.session.events.read():
         if event["type"] == "mcp.enabled" and event.get("url") and event["alias"] not in config.mcp:
             servers[event["alias"]] = event["url"]
-    tools = ToolRouter(config.workspace, McpClient(servers),
+    tools = ToolRouter(workspace, McpClient(servers),
                        read_file_config=config.read_file,
                        web_search_config=config.mcp.get("web", {}).get("search", {}),
                        delegate=partial(registry.delegate, runtime.session.id) if main else None,
                        watch=partial(registry.monitor(runtime.session.id).watch,
                                      wake_if=runtime.steering.has_pending),
                        approval=partial(runtime.approvals.request, session_id=runtime.session.id,
-                                        workspace=str(config.workspace)),
+                                        workspace=str(workspace)),
                        registry=registry, session_id=runtime.session.id,
                        ask_user=runtime.questions.request)
     return AgentRuntime(state=runtime.state, catalog=registry.catalog.fork(),
-                        session_id=runtime.session.id, spill=config.spill,
-                        workspace=config.workspace, log=runtime.session.events, images=runtime.session.images, max_rounds=config.max_rounds,
+                        spill=config.spill,
+                        workspace=workspace, log=runtime.session.events, images=runtime.session.images, max_rounds=config.max_rounds,
                         output=lambda text: None, tools=tools,
                         control=runtime.control, on_submit=runtime.submitted, context_config=config.context,
                         steering=runtime.steering, begin_submit=runtime.begin_submit,

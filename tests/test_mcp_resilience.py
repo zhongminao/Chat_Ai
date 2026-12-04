@@ -96,11 +96,11 @@ class McpResilienceTests(unittest.TestCase):
     def test_retrying_a_historical_unregistered_tool_does_not_end_the_turn(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / 'sample.txt').write_text('local result')
-            config = replace(load(), approval_mode="full_access", workspace=root, storage_dir=root,
+            config = replace(load(), approval_mode="full_access", storage_dir=root,
                              mcp={'offline': {'url': 'http://offline'}}, max_rounds=2)
             registry = SessionRegistry(config)
             session = registry.create()
+            (session.session.workspace / 'sample.txt').write_text('local result')
 
             def model(client, name, messages, schemas, **kwargs):
                 self.assertNotIn('mcp_offline_read_file', [s['function']['name'] for s in schemas])
@@ -143,7 +143,7 @@ class McpResilienceTests(unittest.TestCase):
     def test_all_servers_unavailable_still_allows_a_normal_session(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            config = replace(load(), approval_mode="full_access", workspace=root, storage_dir=root,
+            config = replace(load(), approval_mode="full_access", storage_dir=root,
                              mcp={"offline": {"url": "http://offline"}})
             registry = SessionRegistry(config)
             session = registry.create()
