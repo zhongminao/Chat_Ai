@@ -103,6 +103,9 @@ def load(path: Path | None = None) -> Config:
     context_chars = web_search.get("context_chars", DEFAULT_CONTEXT_CHARS)
     if type(context_chars) is not int or context_chars < 1:
         raise ValueError("config.yaml: mcp.web.search.context_chars 必须为正整数")
+    rerank_url = web_search.get("rerank_url", "")
+    if not isinstance(rerank_url, str) or (rerank_url and not rerank_url.startswith(("http://", "https://"))):
+        raise ValueError("config.yaml: mcp.web.search.rerank_url 必须为 HTTP(S) URL 或空字符串")
     storage_dir = _path(root, data.get("storage_dir", "storage"))
     approval_mode = (data.get("approval") or {}).get("mode", "audit")
     if approval_mode not in MODES:

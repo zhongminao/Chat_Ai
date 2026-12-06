@@ -36,10 +36,9 @@ def preview_lines(lines: list[str], start: int, end: int, max_chars: int) -> str
     return "\n".join(elide_line(line, max_chars) for line in lines[start:end])
 
 
-def _bounded(text: str, chars: int) -> str:
+def _bounded(text: str, chars: int, marker: str = "\n…[预览省略]") -> str:
     if len(text) <= chars:
         return text
-    marker = "\n…[预览省略]"
     return text[:max(0, chars - len(marker))] + marker[:chars]
 
 
@@ -64,43 +63,86 @@ def _search_views(intro: str, sections: list[TextSection], width: int):
     return cards, index, body
 
 
+def _preview_lines(text: str, limit: int | None, width: int | None) -> str:
+    if limit is None or width is None:
+        return text
+    if limit <= 0:
+        return ""
+    lines = text.splitlines()
+    if len(lines) > limit:
+        lines = lines[:limit]
+        marker = "…[预览省略]"
+        lines[-1] = lines[-1][:width - len(marker)] + marker
+    return "\n".join(elide_line(line, width) for line in lines)
+
+
 def _search_preview(
     intro: str, cards: list[tuple[str, str, str]], budget: int,
     *, detail_limit: int | None = None, briefs: list[str] | None = None,
+    line_limit: int | None = None, line_width: int | None = None,
+    detail_chars: int | None = None,
     notice: str = "\n\n其余候选未在预览中展示；请读取下方完整索引文件。",
 ) -> str:
     # Keep complete cards in source order; never slice a title, URL or locator.
     if budget < len(notice):
         return ""
     intro = _bounded(intro, min(1600, budget // 4, budget - len(notice)))
+    if line_limit is not None:
+        intro = _bounded(
+            _preview_lines(intro, min(12, max(0, line_limit - notice.count("\n"))), line_width),
+            budget - len(notice), "…[预览省略]",
+        )
+        cards = [("\n".join(header.splitlines()), summary, "\n".join(location.splitlines()))
+                 for header, summary, location in cards]
     remaining = max(0, budget - len(intro) - len(notice))
+    remaining_lines = (float("inf") if line_limit is None
+                       else line_limit - 1 - intro.count("\n") - notice.count("\n"))
     rendered = []
+    # Leave room for the best pages before adding brief and compact rows.
+    reserve = min(remaining // 2, detail_limit * detail_chars) if detail_chars and detail_limit else 0
+    reserve_lines = min(remaining_lines // 2, 10 * detail_limit) if reserve else 0
     for index, (header, summary, location) in enumerate(cards):
         compact = header + "\n" + location
+        if line_width is not None and any(len(line) > line_width for line in compact.splitlines()):
+            break
         if detail_limit is not None:
             summary = briefs[index] if briefs is not None else summary
+            if detail_chars is not None:
+                summary = "" if index < detail_limit else _preview_lines(summary, 2, line_width)
         elif index >= 10:
             summary = ""
         card = header + "\n" + summary + "\n" + location if summary else compact
-        if len(card) + 2 > remaining:
+        available = remaining - (reserve if detail_limit is not None and index >= detail_limit else 0)
+        lines = remaining_lines - (reserve_lines if detail_limit is not None and index >= detail_limit else 0)
+        if len(card) + 2 > available or card.count("\n") + 2 > lines:
             card = compact
-        if len(card) + 2 > remaining:
+        if len(card) + 2 > available or card.count("\n") + 2 > lines:
             break
         rendered.append(card)
         remaining -= len(card) + 2
+        remaining_lines -= card.count("\n") + 2
 
     if detail_limit is not None:
-        # Reserve brief entries first, then fairly share the detail budget.
         count = min(detail_limit, len(rendered))
         summary_budget = remaining + sum(
             len(rendered[i]) - len(cards[i][0]) - len(cards[i][2]) - 1
             for i in range(count)
         )
+        summary_lines = remaining_lines + sum(
+            rendered[i].count("\n") - cards[i][0].count("\n") - cards[i][2].count("\n") - 1
+            for i in range(count)
+        )
         for index in range(count):
             header, summary, location = cards[index]
-            allowance = summary_budget // (count - index)
-            selected = _bounded(summary, max(0, allowance - 1))
+            allowance = max(0, summary_budget // (count - index) - 1)
+            if line_limit is None:
+                selected = _bounded(summary, allowance)
+            else:
+                max_lines = int(summary_lines // (count - index))
+                fitted = _preview_lines(summary, max_lines, line_width)
+                selected = _bounded(fitted, min(allowance, detail_chars), "…[预览省略]")
             summary_budget -= len(selected) + bool(selected)
+            summary_lines -= selected.count("\n") + bool(selected)
             rendered[index] = header + ("\n" + selected if selected else "") + "\n" + location
     result = intro + "".join("\n\n" + card for card in rendered)
     return result + notice if len(rendered) < len(cards) else result
@@ -140,14 +182,24 @@ def spill_tool_output(
         inline = index + ("\n\n[完整段落]\n" + body if body else "")
     else:
         inline = text
+    def render_search(receipt: str, *, has_index: bool = True) -> str:
+        char_limit = max_preview_chars
+        limits = {}
+        if detail_limit is not None:
+            char_limit = min(8000, char_limit)
+            limits = {"line_limit": 200 - receipt.count("\n"), "line_width": 2048,
+                      "detail_chars": 1000}
+        notice = ("\n\n其余候选未在预览中展示；请读取下方完整索引文件。" if has_index
+                  else "\n\n其余候选未在预览中展示。")
+        return _search_preview(
+            _redact(preview), cards, max(0, char_limit - len(receipt)),
+            detail_limit=detail_limit, briefs=briefs, notice=notice, **limits,
+        ) + receipt
+
     if not enabled:
         if search and detail_limit is not None:
             receipt = "\n[spill] 已关闭落盘；仅提供有界预览，完整结果文件不可用。"
-            return _search_preview(
-                _redact(preview), cards, max(0, max_preview_chars - len(receipt)),
-                detail_limit=detail_limit, briefs=briefs,
-                notice="\n\n其余候选未在预览中展示。",
-            ) + receipt
+            return render_search(receipt, has_index=False)
         return inline
     lines = inline.splitlines()
     if (detail_limit is None and len(lines) <= max_inline_lines and len(inline) <= max_inline_chars
@@ -189,17 +241,12 @@ def spill_tool_output(
                        f"正文视图：{view_path.relative_to(workspace.resolve())}（{len(body.splitlines())} 行；各条行号见上方）\n"
                        f"完整原始结果（脱敏）：{relative}（{total} 行，{len(saved)} 字符）\n"
                        "使用 read_file(path=索引或正文视图路径, offset=行号, limit=10) 按需读取。")
-            excerpt = _search_preview(_redact(preview), cards,
-                                      max(0, max_preview_chars - len(receipt)),
-                                      detail_limit=detail_limit, briefs=briefs)
-            return excerpt + receipt
+            return render_search(receipt)
         receipt = f"\n[spill] Full output: {relative} ({total} lines). Use read_file with offset/limit."
         return _bounded(excerpt, max(0, max_preview_chars - len(receipt))) + receipt
     except (OSError, ValueError):
         receipt = "\n[spill] 保存失败，以上为截断内容；完整内容定位不可用。"
         budget = max(0, max_preview_chars - len(receipt))
         if search:
-            return _search_preview(_redact(preview), cards, budget,
-                                   detail_limit=detail_limit, briefs=briefs,
-                                   notice="\n\n其余候选未在预览中展示。") + receipt
+            return render_search(receipt, has_index=False)
         return _bounded(excerpt, budget) + receipt

@@ -159,9 +159,10 @@ class SpillTests(unittest.TestCase):
         for i in range(1, 7):
             self.assertIn(f"DETAIL-{i}\n", result)
             self.assertNotIn(f"BRIEF-{i}\n", result)
+        self.assertIn("BRIEF-7\n", result)
+        self.assertIn("其余候选未在预览中展示", result)
         for i in range(7, 51):
             self.assertNotIn(f"DETAIL-{i}\n", result)
-            self.assertIn(f"BRIEF-{i}\n", result)
         self.assertNotIn("FULL-BODY", result)
         saved, = (self.workspace / ".spill").glob("*.log")
         self.assertEqual(saved.read_text(), raw)
@@ -169,7 +170,20 @@ class SpillTests(unittest.TestCase):
         index, = saved.parent.glob("*.index.txt")
         self.assertIn("FULL-BODY-50", view.read_text())
         self.assertIn("DETAIL-50", index.read_text())
-        self.assertLessEqual(len(result), 24000)
+        self.assertLessEqual(len(result), 8000)
+        self.assertLessEqual(len(result.splitlines()), 200)
+
+    def test_web_preview_limits_detailed_excerpts_and_long_lines(self):
+        sections = [
+            TextSection("[R1] Evidence", "e" * 3000, "full page", "b" * 2500),
+            TextSection("[R2] More", "a" * 3000, "another page", "b" * 2500),
+        ]
+        result = self.spill(preview="search", sections=sections, detail_limit=1, max_line_chars=3000)
+        self.assertNotIn("e" * 1001, result)
+        self.assertIn("e" * 800, result)
+        self.assertLessEqual(max(map(len, result.splitlines())), 2048)
+        self.assertLessEqual(len(result), 8000)
+        self.assertLessEqual(len(result.splitlines()), 200)
 
     def test_briefs_reserve_space_before_detailed_windows(self):
         cards = [(f"[R{i}] title\nURL：https://example.com/{i}",

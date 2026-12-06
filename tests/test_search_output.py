@@ -1,13 +1,15 @@
 import json
 import unittest
+from datetime import date
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from mcp import types
 
 from agent.tools.result import ToolResult
 from agent.tools.router import ToolRouter
 from agent.tools.search_output import extract_context, web_search_output
+from agent.workflows.search.freshness import freshness_window
 
 
 class SearchOutputTests(unittest.TestCase):
@@ -130,6 +132,73 @@ class SearchOutputTests(unittest.TestCase):
                 self.assertEqual(output.sections, [])
                 self.assertEqual(json.loads(output.text)["results"], [])
                 self.assertIn("未取得可用正文", output.preview)
+
+    def test_reranker_orders_evidence_and_uses_winning_passage(self):
+        rows = [
+            {"url": "https://example.com/first", "content": "Early source."},
+            {"url": "https://example.com/second", "content": "Background. The evidence is here."},
+        ]
+        mcp = Mock()
+        mcp.schemas = [{"type": "function", "function": {"name": "mcp_web_search"}}]
+        mcp.tools = {"mcp_web_search": ("web", "search")}
+        mcp.call.return_value = types.CallToolResult(content=[], structured_content={
+            "backend": "deepseek", "results": rows,
+        })
+        router = ToolRouter(Path("."), mcp, web_search_config={"rerank_url": "http://localhost/rerank"})
+        with patch("agent.workflows.search.rerank.httpx.post") as post:
+            post.return_value.json.return_value = {"results": [
+                {"index": 1, "score": 6, "start": 12, "end": len(rows[1]["content"])},
+                {"index": 0, "score": 1, "start": 0, "end": len(rows[0]["content"])},
+            ]}
+            output = router.call("mcp_web_search", {"query": "evidence"})
+            self.assertEqual(post.call_args.kwargs["json"]["documents"][1]["text"], rows[1]["content"])
+            self.assertEqual(json.loads(output.text)["results"][0]["url"], rows[1]["url"])
+            self.assertIn("The evidence is here.", output.sections[0].summary)
+            self.assertNotIn("Background", output.sections[0].summary)
+            self.assertIn("Background", output.sections[0].body)
+
+            post.return_value.json.return_value = {"results": []}
+            output = router.call("mcp_web_search", {"query": "evidence"})
+            self.assertIn("使用上游顺序", output.preview)
+            self.assertEqual(json.loads(output.text)["results"], rows)
+
+    def test_freshness_applies_only_to_time_sensitive_subjects(self):
+        today = date(2026, 12, 7)
+        self.assertEqual(freshness_window("实时微博热搜榜", today), (date(2026, 12, 6), today))
+        self.assertEqual(freshness_window("2026年11月2日 山西新闻", today),
+                         (date(2026, 11, 2), date(2026, 11, 2)))
+        self.assertEqual(freshness_window("最近发表的癌症免疫治疗论文", today),
+                         (date(2025, 12, 7), today))
+        for query in ("光合作用经典研究", "最新 Python 安装文档", "实时流处理原理", "新闻写作教程"):
+            self.assertIsNone(freshness_window(query, today), query)
+
+    def test_time_sensitive_queries_demote_old_pages_with_strong_relevance(self):
+        rows = [
+            {"url": "https://example.com/old", "content": "Highly relevant old article", "date": "2025年08月26"},
+            {"url": "https://example.com/unknown", "content": "Publication time unknown"},
+            {"url": "https://example.com/fresh", "content": "Published in the requested window",
+             "date": "2026-12-06T16:00:00+00:00"},
+        ]
+        mcp = Mock()
+        mcp.schemas = [{"type": "function", "function": {"name": "mcp_web_search"}}]
+        mcp.tools = {"mcp_web_search": ("web", "search")}
+        mcp.call.return_value = types.CallToolResult(content=[], structured_content={
+            "backend": "deepseek", "results": rows,
+        })
+        router = ToolRouter(Path("."), mcp, web_search_config={"rerank_url": "http://localhost/rerank"})
+        with patch("agent.workflows.search.rerank.httpx.post") as post:
+            post.return_value.json.return_value = {"results": [
+                {"index": i, "score": 10 - i, "start": 0, "end": len(row["content"])}
+                for i, row in enumerate(rows)
+            ]}
+            output = router.call("mcp_web_search", {"query": "2026年12月7日 实时交通新闻"})
+            data = json.loads(output.text)
+            self.assertEqual(data["fresh_result_count"], 1)
+            self.assertEqual([row["url"] for row in data["results"]], [rows[i]["url"] for i in (2, 1, 0)])
+            self.assertIn("发布日期", output.sections[0].summary)
+            output = router.call("mcp_web_search", {"query": "交通规划史"})
+            self.assertEqual([row["url"] for row in json.loads(output.text)["results"]],
+                             [row["url"] for row in rows])
 
     def test_router_rejects_invalid_detail_limit_without_calling_backend(self):
         for limit in [0, 51, True, "6"]:

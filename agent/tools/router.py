@@ -47,7 +47,8 @@ class ToolRouter:
                 fn["description"] = (
                     "搜索网页。默认 SearXNG，自动抓取前 15 个不同链接的正文。"
                     "外网搜索请设置 enhanced=true，使用付费 DeepSeek Search 渠道并请求正文。"
-                    "两种模式均获取最多 50 条候选，仅返回有正文的结果。limit 只控制前多少条展示详细摘录，"
+                    "两种模式均获取最多 50 条候选，仅返回有正文的结果，可用时按本地 BGE 得分重排。"
+                    "limit 只控制前多少条展示详细摘录，"
                     "剩余条目给出无模型的相关原文短句简览。预览仍受总字符预算限制。"
                 )
                 limit_schema = fn.get("parameters", {}).get("properties", {}).get("limit")
@@ -166,8 +167,13 @@ class ToolRouter:
                 # Adapt the configured web search only, not unrelated MCP JSON/images.
                 if (web_search and not result.is_error
                         and isinstance(output, str)):
+                    query = arguments.get("query", "")
+                    prepared = prepare_web_search(
+                        output, self.mcp, remote_context, query=query,
+                        rerank_url=self.web_search_config.get("rerank_url", ""),
+                    )
                     return web_search_output(
-                        prepare_web_search(output, self.mcp, remote_context), arguments.get("query", ""),
+                        prepared, query,
                         context_chars=self.web_search_config.get("context_chars", DEFAULT_CONTEXT_CHARS),
                         detail_limit=detail_limit,
                     )

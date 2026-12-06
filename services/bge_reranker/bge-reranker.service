@@ -1,0 +1,12 @@
+[Unit]
+Description=Local BGE web reranker
+
+[Service]
+WorkingDirectory=%h/mydisk/tools/chat_ai_langgraph/services/bge_reranker
+Environment=HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1
+ExecStart=%h/mydisk/miniconda3/envs/py313/bin/python -m uvicorn server:app --host 127.0.0.1 --port 8779
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
