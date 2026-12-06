@@ -111,6 +111,9 @@ def web_search_output(
              f"前 {min(detail_limit, len(rows))} 条优先详细摘录，其余为短句简览；保留上游顺序。\n"
              "总预览预算不足时详细摘录会标注省略；简览放不下则仅列标题/URL及定位或省略。\n"
              "简览通过关键词评分抽取原文，不是模型总结；完整结果见落盘索引和正文。")
+    if data.get("without_body_count") and not rows:
+        intro = (f"网页搜索：{query}\n后端：{data.get('backend', 'unknown')}。"
+                 f"找到 {data['without_body_count']} 条候选，但未取得可用正文。")
     if data.get("unresponsive_engines"):
         intro += "\n部分引擎不可用：" + json.dumps(data["unresponsive_engines"], ensure_ascii=False)
     return ToolResult(text, preview=intro, sections=sections, detail_limit=detail_limit)

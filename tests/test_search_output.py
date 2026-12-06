@@ -87,6 +87,50 @@ class SearchOutputTests(unittest.TestCase):
                 self.assertIn("limit 只控制", description)
                 self.assertEqual(schema["function"]["description"], "old")
 
+    def test_searxng_router_only_keeps_fetched_bodies(self):
+        urls = [f"https://example.com/{i}" for i in range(16)]
+        rows = [{"url": url, "snippet": f"Search snippet {i}"} for i, url in enumerate(urls)]
+        rows.insert(1, dict(rows[0]))
+        mcp = Mock()
+        mcp.schemas = [{"type": "function", "function": {"name": "mcp_web_search"}}]
+        mcp.tools = {
+            "mcp_web_search": ("web", "search"),
+            "mcp_web_fetch_search_pages": ("web", "fetch_search_pages"),
+        }
+        mcp.call.side_effect = [
+            types.CallToolResult(content=[], structured_content={"backend": "searxng", "total": len(rows), "results": rows}),
+            types.CallToolResult(content=[], structured_content={
+                "contents": {urls[0]: "Actual page text.", urls[1]: "   "},
+            }),
+        ]
+        output = ToolRouter(Path("."), mcp).call("mcp_web_search", {"query": "actual"})
+        self.assertEqual(mcp.call.call_args.args[:2], ("mcp_web_fetch_search_pages", {"urls": urls[:15]}))
+        data = json.loads(output.text)
+        results = data["results"]
+        self.assertEqual(data["total"], 2)
+        self.assertEqual([r["url"] for r in results], [urls[0], urls[0]])
+        self.assertEqual(results[0]["content"], "Actual page text.")
+        self.assertEqual(results[0]["snippet"], "Search snippet 0")
+        self.assertIn("Actual page text.", output.sections[0].body)
+        self.assertNotIn("Search snippet 14", output.text)
+
+    def test_search_with_only_snippets_returns_no_candidates(self):
+        for backend in ("searxng", "deepseek"):
+            with self.subTest(backend=backend):
+                mcp = Mock()
+                mcp.schemas = [{"type": "function", "function": {"name": "mcp_web_search"}}]
+                mcp.tools = {"mcp_web_search": ("web", "search")}
+                row = {"url": "https://example.com", "snippet": "Search snippet"}
+                if backend == "searxng":
+                    row = {"url": "https://example.com", "content": "Legacy snippet"}
+                mcp.call.return_value = types.CallToolResult(content=[], structured_content={
+                    "backend": backend, "total": 1, "results": [row],
+                })
+                output = ToolRouter(Path("."), mcp).call("mcp_web_search", {"query": "query"})
+                self.assertEqual(output.sections, [])
+                self.assertEqual(json.loads(output.text)["results"], [])
+                self.assertIn("未取得可用正文", output.preview)
+
     def test_router_rejects_invalid_detail_limit_without_calling_backend(self):
         for limit in [0, 51, True, "6"]:
             mcp = Mock()
