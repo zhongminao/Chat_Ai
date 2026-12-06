@@ -8,7 +8,8 @@ from typing import Any
 
 from ..core.cancellation import ExecutionContext, RunCancelled
 from ..storage.images import ImageStore
-from ..workflows.search.web import prepare_web_search
+from ..workflows.search.graph import prepare_web_search
+from ..workflows.search.nodes import web_search_output
 from .executor import execute
 from .images import read_image
 from .result import ToolResult
@@ -16,7 +17,8 @@ from .mcp.client import McpClient
 from .mcp.results import convert_result
 from .schema import ASK_USER_SCHEMA, DELEGATE_SCHEMA, WATCH_SCHEMA, INSPECT_AGENT_SCHEMA, NOTIFY_SCHEMA, INBOX_SCHEMA, READ_MAIL_SCHEMA, ENABLE_MCP_SCHEMA, TOOL_SCHEMAS
 from .search import search_resources
-from .search_output import DEFAULT_CONTEXT_CHARS, resource_search_output, web_search_output
+from .extractive import DEFAULT_CONTEXT_CHARS
+from .search_output import resource_search_output
 from . import mailbox
 
 
@@ -47,7 +49,7 @@ class ToolRouter:
                 fn["description"] = (
                     "搜索网页。默认 SearXNG，自动抓取前 15 个不同链接的正文。"
                     "外网搜索请设置 enhanced=true，使用付费 DeepSeek Search 渠道并请求正文。"
-                    "两种模式均获取最多 50 条候选，仅返回有正文的结果，可用时按本地 BGE 得分重排。"
+                    "两种模式仅返回有可用正文的候选。DeepSeek 保留原顺序，SearXNG 综合上游和 BGE 名次。"
                     "limit 只控制前多少条展示详细摘录，"
                     "剩余条目给出无模型的相关原文短句简览。预览仍受总字符预算限制。"
                 )
@@ -171,6 +173,7 @@ class ToolRouter:
                     prepared = prepare_web_search(
                         output, self.mcp, remote_context, query=query,
                         rerank_url=self.web_search_config.get("rerank_url", ""),
+                        search_tool=name,
                     )
                     return web_search_output(
                         prepared, query,

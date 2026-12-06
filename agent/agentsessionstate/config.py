@@ -5,7 +5,7 @@ from pathlib import Path
 
 from ..model.catalog import ModelCatalog
 from ..tools.approval import MODES
-from ..tools.search_output import DEFAULT_CONTEXT_CHARS
+from ..tools.extractive import DEFAULT_CONTEXT_CHARS
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]

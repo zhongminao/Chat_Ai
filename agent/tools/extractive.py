@@ -4,6 +4,61 @@ from __future__ import annotations
 import re
 
 
+DEFAULT_CONTEXT_CHARS = 200
+_SENTENCE_END = re.compile(r"[.!?。！？；;\n]")
+
+
+_STOP_WORDS = {"a", "an", "and", "are", "for", "in", "is", "of", "on", "the", "to", "with",
+               "什么", "怎么", "如何", "哪些", "帮我", "请问", "一下", "关于", "以及", "进行"}
+
+
+def query_terms(query: str) -> list[str]:
+    """Keep identifiers intact; use overlapping Chinese phrases without dependencies."""
+    terms = []
+    for token in re.findall(r"[a-zA-Z0-9_][a-zA-Z0-9_.+-]*|[\u4e00-\u9fff]+", query):
+        token = token.lower()
+        if token in _STOP_WORDS:
+            continue
+        candidates = [token]
+        if re.fullmatch(r"[\u4e00-\u9fff]{3,}", token):
+            candidates.extend(token[i:i + 2] for i in range(len(token) - 1))
+        for value in candidates:
+            if value not in _STOP_WORDS and value not in terms:
+                terms.append(value)
+    return terms[:64]
+
+
+def extract_context(
+    text: str, terms: list[str], context_chars: int = DEFAULT_CONTEXT_CHARS,
+) -> tuple[list[str], str]:
+    """Quote at most three windows, preferring coverage of distinct query terms."""
+    matches = []
+    for term in terms:
+        match = re.search(re.escape(term), text, flags=re.IGNORECASE)
+        if match:
+            matches.append((term, match.start()))
+    windows = []
+    for term, at in sorted(matches, key=lambda item: (-len(item[0]), item[1])):
+        start, end = max(0, at - context_chars), min(len(text), at + len(term) + context_chars)
+        # Extend outward by at most 60 characters to avoid cutting nearby sentences.
+        before = list(_SENTENCE_END.finditer(text, max(0, start - 60), start))
+        if before:
+            start = before[-1].end()
+        after = _SENTENCE_END.search(text, end, min(len(text), end + 60))
+        if after:
+            end = after.end()
+        if any(start < right and end > left for left, right in windows):
+            continue
+        windows.append((start, end))
+        if len(windows) == 3:
+            break
+    excerpts = [
+        ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
+        for start, end in sorted(windows)
+    ]
+    return [term for term, _ in matches], "\n".join(excerpts)
+
+
 _CJK = re.compile(r"[\u3400-\u9fff]")
 _ASCII_WORD = r"A-Za-z0-9_"
 _NAV_LABELS = {
