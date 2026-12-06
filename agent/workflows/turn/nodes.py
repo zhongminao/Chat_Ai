@@ -112,11 +112,12 @@ def _run_model(agent, context, run_id, round_no):
     context.cancellation.raise_if_cancelled()
     agent.steering.acknowledge_corrections()
     agent.log.append("model.started", runId=run_id, round=round_no)
+    messages, tools = agent.model_request_inputs(agent.state["messages"])
     with closing(stream(
         client,
         model["name"],
-        agent.state["messages"],
-        agent.tools.schemas,
+        messages,
+        tools,
         provider=provider,
         context=context,
         images=agent.images,
@@ -315,7 +316,8 @@ def _compact(agent: AgentRuntime, client, provider, vision: bool, context: Execu
     method = agent.catalog.token_counter(agent.state["model"])
 
     def measure(value):
-        return count_request_tokens(client, value, agent.tools.schemas, context, method=method,
+        messages, tools = agent.model_request_inputs(value)
+        return count_request_tokens(client, messages, tools, context, method=method,
                             images=agent.images, read_images=vision)
 
     before = measure(agent.state["messages"])

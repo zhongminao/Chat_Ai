@@ -10,6 +10,10 @@ from ..agentsessionstate.message_replay import restore_model_messages
 from ..agentsessionstate.state import AgentState
 
 
+def role_prompt(config, role):
+    return config.child_system_prompt if role == "child" else config.system_prompt
+
+
 def build_state(config, metadata: dict, records: list[dict], workspace, catalog=None) -> AgentState:
     role = "child" if metadata.get("parent_session_id") else "main"
     catalog = catalog or ModelCatalog(config.providers_file)
@@ -22,7 +26,7 @@ def build_state(config, metadata: dict, records: list[dict], workspace, catalog=
         target = replace(target, reasoning_effort=model["reasoning_effort"])
     if target.provider == "deepseek":
         target = replace(target, thinking=model.get("thinking", target.thinking))
-    prompt = config.child_system_prompt if role == "child" else config.system_prompt
+    prompt = role_prompt(config, role)
     return {
         "role": role,
         "model": target.as_dict(),
@@ -57,7 +61,7 @@ def build_agent(runtime) -> AgentRuntime:
     return AgentRuntime(state=runtime.state, catalog=registry.catalog.fork(),
                         spill=config.spill,
                         workspace=workspace, log=runtime.session.events, images=runtime.session.images, max_rounds=config.max_rounds,
-                        output=lambda text: None, tools=tools,
+                        output=lambda text: None, tools=tools, system_template=role_prompt(config, runtime.state["role"]),
                         control=runtime.control, on_submit=runtime.submitted, context_config=config.context,
                         steering=runtime.steering, begin_submit=runtime.begin_submit,
                         release_submit=runtime.release_submit)
