@@ -63,16 +63,15 @@ class OpenAICompatibleAdapter:
         return parse_chunk(raw, reasoning_field="reasoning_content")
 
 
-def stream(
-    client: Any,
+def build_request_options(
     model: str,
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]],
     provider: ProviderAdapter,
-    context: ExecutionContext | None = None,
+    *,
     images: ImageStore | None = None,
     read_images: bool = True,
-) -> Iterator[ModelChunk]:
+) -> dict[str, Any]:
     options = {
         "model": model,
         "messages": request_messages(messages, images, read_images=read_images, reasoning_for_request=provider.reasoning_for_request),
@@ -84,6 +83,20 @@ def stream(
     if not tools:
         options.pop("tools", None)
 
+    return options
+
+
+def stream(
+    client: Any,
+    model: str,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    provider: ProviderAdapter,
+    context: ExecutionContext | None = None,
+    images: ImageStore | None = None,
+    read_images: bool = True,
+) -> Iterator[ModelChunk]:
+    options = build_request_options(model, messages, tools, provider, images=images, read_images=read_images)
     with closing(client.stream(options, context)) as response:
         for raw in response:
             yield provider.parse_chunk(raw)
