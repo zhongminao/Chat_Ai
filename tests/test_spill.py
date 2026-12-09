@@ -160,7 +160,8 @@ class SpillTests(unittest.TestCase):
             self.assertIn(f"DETAIL-{i}\n", result)
             self.assertNotIn(f"BRIEF-{i}\n", result)
         self.assertIn("BRIEF-7\n", result)
-        self.assertIn("其余候选未在预览中展示", result)
+        self.assertIn("候选完整索引", result)
+        self.assertNotIn("其余候选未在预览中展示", result)
         for i in range(7, 51):
             self.assertNotIn(f"DETAIL-{i}\n", result)
         self.assertNotIn("FULL-BODY", result)
@@ -172,6 +173,26 @@ class SpillTests(unittest.TestCase):
         self.assertIn("DETAIL-50", index.read_text())
         self.assertLessEqual(len(result), 8000)
         self.assertLessEqual(len(result.splitlines()), 200)
+
+    def test_web_small_limit_shows_whole_sources_that_fit(self):
+        first = "第一行\n最后一行"
+        oversized = ("很长的一行" * 500) + "\n全文的末尾"
+        sections = [
+            TextSection("[R1]", "第一条摘录", first, "第一条短句", first),
+            TextSection("[R2]", "第二条摘录", oversized, "第二条短句", oversized),
+            TextSection("[R3]", "第三条摘录", "第三条全文", "第三条短句", "第三条全文"),
+        ]
+        result = self.spill(preview="search", sections=sections, detail_limit=2)
+        self.assertIn(first, result)
+        self.assertIn("第二条摘录", result)
+        self.assertIn("第三条短句", result)
+        self.assertNotIn("全文的末尾", result)
+        self.assertNotIn("第三条全文", result)
+        view, = (self.workspace / ".spill").glob("*.view.txt")
+        self.assertIn("全文的末尾", view.read_text())
+        excerpt = self.spill(preview="search", sections=sections, detail_limit=10)
+        self.assertIn("第一条摘录", excerpt)
+        self.assertNotIn(first, excerpt)
 
     def test_web_preview_limits_detailed_excerpts_and_long_lines(self):
         sections = [

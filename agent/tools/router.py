@@ -8,17 +8,18 @@ from typing import Any
 
 from ..core.cancellation import ExecutionContext, RunCancelled
 from ..storage.images import ImageStore
-from ..workflows.search.graph import prepare_web_search
-from ..workflows.search.nodes import web_search_output
+from ..workflows.skill_search.graph import search_skills
+from ..workflows.skill_search.index import EMBED_URL, INDEX_NAME, RERANK_URL
+from ..workflows.skill_search.nodes import SkillContext
+from ..workflows.web_search.graph import prepare_web_search
+from ..workflows.web_search.nodes import web_search_output
 from .executor import execute
 from .images import read_image
 from .result import ToolResult
 from .mcp.client import McpClient
 from .mcp.results import convert_result
 from .schema import ASK_USER_SCHEMA, DELEGATE_SCHEMA, WATCH_SCHEMA, INSPECT_AGENT_SCHEMA, NOTIFY_SCHEMA, INBOX_SCHEMA, READ_MAIL_SCHEMA, ENABLE_MCP_SCHEMA, TOOL_SCHEMAS
-from .search import search_resources
 from .extractive import DEFAULT_CONTEXT_CHARS
-from .search_output import resource_search_output
 from . import mailbox
 
 
@@ -26,10 +27,12 @@ SKILLS_ROOT = Path(__file__).resolve().parents[2] / "skills"
 
 
 class ToolRouter:
-    def __init__(self, workspace, mcp: McpClient | None = None, delegate=None, watch=None, images: ImageStore | None = None, approval=None, registry=None, session_id=None, read_file_config=None, web_search_config=None, ask_user=None):
+    def __init__(self, workspace, mcp: McpClient | None = None, delegate=None, watch=None, images: ImageStore | None = None, approval=None, registry=None, session_id=None, read_file_config=None, web_search_config=None, ask_user=None, *, storage_dir=None, skill_search_config=None):
         self.workspace = workspace
         self.read_file_config = read_file_config or {}
         self.web_search_config = web_search_config or {}
+        self.skill_search_config = skill_search_config or {}
+        self.skill_index = Path(storage_dir or SKILLS_ROOT.parent / "storage") / INDEX_NAME
         self.registry = registry
         self.session_id = session_id
         self.approval = approval
@@ -49,13 +52,15 @@ class ToolRouter:
                 fn["description"] = (
                     "搜索网页。默认 SearXNG，自动抓取前 15 个不同链接的正文。"
                     "外网搜索请设置 enhanced=true，使用付费 DeepSeek Search 渠道并请求正文。"
-                    "两种模式仅返回有可用正文的候选。DeepSeek 保留原顺序，SearXNG 综合上游和 BGE 名次。"
-                    "limit 只控制前多少条展示详细摘录，"
-                    "剩余条目给出无模型的相关原文短句简览。预览仍受总字符预算限制。"
+                    "查实时或指定时点的热搜时，以来源原文标注的榜单更新时间、采集时间或快照时间"
+                    "及对应排名为准。网页发布日期仅供参考。用户指定到分钟时，核对榜单的具体时分。"
+                    "无法确认榜单时点时，在回答中说明证据缺口。"
                 )
                 limit_schema = fn.get("parameters", {}).get("properties", {}).get("limit")
                 if limit_schema is not None:
-                    limit_schema["description"] = "详细展示条数；其余返回短句简览，不裁掉落盘结果。"
+                    limit_schema["description"] = (
+                        "优先展示的条数。时效查询展示摘录，普通查询小于 10 时在预算内优先展示来源全文。"
+                    )
         self.pending_tools: dict[str, tuple[str, dict, list[dict]]] = {}
         self.schemas.append(ENABLE_MCP_SCHEMA)
         if ask_user:
@@ -143,8 +148,12 @@ class ToolRouter:
                 return read_image(self.workspace, self.images, context=context, **arguments)
             if name == "enable_mcp":
                 return self.enable_mcp(**arguments)
-            if name == "search_resources":
-                return resource_search_output(search_resources(SKILLS_ROOT, **arguments), arguments["query"])
+            if name == "search_skills":
+                return search_skills(SkillContext(
+                    SKILLS_ROOT, self.skill_index,
+                    self.skill_search_config.get("embed_url", EMBED_URL),
+                    self.skill_search_config.get("rerank_url", RERANK_URL), context,
+                ), **arguments)
             if name in {"delegate", "watch", "submit"}:
                 handler = getattr(self, name)
                 if handler is None:
@@ -173,7 +182,7 @@ class ToolRouter:
                     prepared = prepare_web_search(
                         output, self.mcp, remote_context, query=query,
                         rerank_url=self.web_search_config.get("rerank_url", ""),
-                        search_tool=name,
+                        search_tool=name, detail_limit=detail_limit,
                     )
                     return web_search_output(
                         prepared, query,

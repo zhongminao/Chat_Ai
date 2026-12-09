@@ -1,89 +1,66 @@
+"""Verify Skill indexing and retrieval through the tool router."""
+
+from contextlib import closing
 import json
-import tempfile
-import shlex
-import sys
-import unittest
 from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+from unittest.mock import patch
 
-from agent.tools.search import search_resources
+import httpx
+
+from agent.tools.router import ToolRouter
+from agent.workflows.skill_search.index import build
 
 
-class SearchResourcesTests(unittest.TestCase):
+class SkillSearchTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.project = Path(self.temp.name)
-        self.skills_root = self.project / "skills"
-        skill = self.project / "skills" / "pdf_reader"
-        (skill / "scripts").mkdir(parents=True)
-        (skill / "references").mkdir()
-        (skill / "manifest.yaml").write_text(
-            "name: pdf_reader\n"
-            "version: 0.1.0\n"
-            "description: Read PDF text\n"
-            "triggers:\n"
-            "  extensions: [.pdf]\n"
-            "  intents: [pdf, extract pdf text]\n"
-            "  aliases: [扫描件]\n"
-            "  capabilities: [OCR]\n"
-            "excludes: [PDF 编辑]\n"
-            "references: [references/policy.md]\n",
-            encoding="utf-8",
-        )
-        (skill / "SKILL.md").write_text("Use pdf_extract.sh, then read_file.", encoding="utf-8")
-        (skill / "references/policy.md").write_text("OCR only for weak pages.", encoding="utf-8")
-        (skill / "scripts/pdf_extract.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.skills = self.root / "skills"
+        self.storage = self.root / "storage"
+        self.index = self.storage / "skill_index.sqlite3"
+        tool = self.skills / "tools/qq_email"
+        tool.mkdir(parents=True)
+        (tool / "SKILL.md").write_text("# QQ 邮件\n\n[说明](guide.md)\n", encoding="utf-8")
+        (tool / "guide.md").write_text("# 发件设置\n\nSMTP 授权码和邮件通知\n", encoding="utf-8")
+        (tool / "notes.md").write_text("private marker", encoding="utf-8")
+        self.embedding_requests = []
 
-    def test_default_searches_skills_and_returns_usage(self):
-        value = json.loads(search_resources(self.skills_root, "读取 report.pdf"))
-        self.assertEqual(value["resource_type"], "skill")
-        self.assertEqual(value["results"][0]["skill_id"], "pdf_reader")
-        self.assertIn("extension:.pdf", value["results"][0]["match_reasons"])
-        self.assertIn("Use pdf_extract.sh", value["results"][0]["usage"])
-        self.assertEqual(value["results"][0]["scripts"], [str((self.project / "skills/pdf_reader/scripts/pdf_extract.sh").resolve())])
+    def embed(self, client, url, texts):
+        self.embedding_requests.extend(texts)
+        return "test-model", [[1.0] + [0.0] * 1023 for _ in texts]
 
-    def test_commands_resolve_current_interpreter_and_relocated_skill_path(self):
-        package = self.project / "skills/reader with spaces"
-        (self.project / "skills/pdf_reader").rename(package)
-        (package / "SKILL.md").write_text("{{python}} {{skill_dir}}/scripts/pdf_extract.sh", encoding="utf-8")
-        value = json.loads(search_resources(self.skills_root, "读取 report.pdf"))
-        usage = value["results"][0]["usage"]
-        self.assertEqual(shlex.split(usage), [sys.executable, str(package / "scripts/pdf_extract.sh")])
-        self.assertNotIn("{{", usage)
+    def router(self):
+        return ToolRouter(self.root, storage_dir=self.storage,
+                          skill_search_config={"rerank_url": ""})
 
-    def test_alias_matches_and_excluded_intent_does_not(self):
-        value = json.loads(search_resources(self.skills_root, "读取扫描件中的文字"))
-        self.assertEqual(value["results"][0]["skill_id"], "pdf_reader")
-        self.assertIn("alias:扫描件", value["results"][0]["match_reasons"])
-        self.assertFalse(any(reason in {"term:扫", "term:描", "term:件"}
-                             for reason in value["results"][0]["match_reasons"]))
-        excluded = json.loads(search_resources(self.skills_root, "PDF 编辑"))
-        self.assertEqual(excluded["results"], [])
+    @patch("agent.workflows.skill_search.index.embeddings", autospec=True)
+    def test_indexes_linked_markdown_and_reuses_vectors(self, embed):
+        embed.side_effect = self.embed
+        self.assertEqual(build(self.skills, self.index, "http://localhost/embed"), (2, 2))
+        self.embedding_requests.clear()
+        build(self.skills, self.index, "http://localhost/embed")
+        self.assertEqual(self.embedding_requests, ["Skill"])
+        with closing(sqlite3.connect(self.index)) as db:
+            paths = {path for path, in db.execute("SELECT path FROM chunks")}
+        self.assertEqual(paths, {"tools/qq_email/SKILL.md", "tools/qq_email/guide.md"})
 
-    def test_search_json_is_multiline_and_parseable(self):
-        text = search_resources(self.skills_root, "report.pdf")
-        self.assertGreater(len(text.splitlines()), 10)
-        value = json.loads(text)
-        self.assertEqual(value["results"][0]["skill_id"], "pdf_reader")
-        self.assertNotIn("environment", value)
-        self.assertNotIn("unavailable", value)
+    def test_missing_index_returns_diagnostic(self):
+        result = self.router().call("search_skills", {"query": "邮件通知"})
+        self.assertIn("尚未生成", result.preview)
 
-    def test_chinese_phrase_with_spaces_matches_explicit_trigger_not_weak_terms(self):
-        skill = self.project / "skills" / "host"
-        skill.mkdir()
-        (skill / "manifest.yaml").write_text(
-            "name: host\ntriggers:\n  intents: [部署环境]\n", encoding="utf-8")
-        (skill / "SKILL.md").write_text("Host setup", encoding="utf-8")
-        rows = json.loads(search_resources(self.skills_root, "部署 环境 配置 系统信息"))["results"]
-        self.assertEqual([row["skill_id"] for row in rows], ["host"])
-        self.assertIn("intent:部署环境", rows[0]["match_reasons"])
-        self.assertEqual(json.loads(search_resources(self.skills_root, "部署 软件环境"))["results"], [])
-
-    def test_knowledge_scope_is_reserved_without_affecting_skill_search(self):
-        value = json.loads(search_resources(self.skills_root, "产品知识", "knowledge"))
-        self.assertEqual(value["results"], [])
-        self.assertIn("not configured", value["message"])
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_service_failure_preserves_bm25_and_result_locator(self):
+        with patch("agent.workflows.skill_search.index.embeddings", side_effect=self.embed):
+            build(self.skills, self.index, "http://localhost/embed")
+        with patch("agent.workflows.skill_search.nodes.embeddings",
+                   side_effect=httpx.ConnectError("offline")):
+            result = self.router().call("search_skills", {"query": "SMTP 授权码"})
+        payload = json.loads(result.text)
+        first, = payload["results"]
+        self.assertEqual(first["skill_id"], "qq_email")
+        self.assertTrue(first["path"].endswith("/guide.md"))
+        self.assertIn("SMTP 授权码", first["excerpt"])
+        self.assertIn("BM25", payload["notices"][0])

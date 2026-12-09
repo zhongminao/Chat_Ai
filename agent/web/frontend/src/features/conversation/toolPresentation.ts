@@ -8,7 +8,7 @@ const tools: Record<string, [string, string, IconName]> = {
   bash: ['Run command', 'command', 'terminal'],
   read_file: ['Read file', 'path', 'file'], write_file: ['Write file', 'path', 'file'],
   edit_file: ['Edit file', 'path', 'edit'], read_image: ['View image', 'path', 'image'],
-  search_resources: ['Search resources', 'query', 'search'],
+  search_skills: ['Search skills', 'query', 'search'],
   mcp_web_search: ['Search web', 'query', 'search'], mcp_web_fetch_url: ['Fetch page', 'url', 'globe'],
 };
 

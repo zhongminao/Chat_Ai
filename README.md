@@ -230,39 +230,39 @@ npm run build
 
 ### Skill 的发现、使用与权限
 
-Skill 是项目 `skills/<目录>/` 下的说明与可选脚本，不是自动获得权限的插件。`search_resources` 只扫描代码仓库根目录下的 `skills/*/manifest.yaml`，按 `name`、`description` 和 `triggers`（如 `intents`、`aliases`、`capabilities`、文件扩展名）检索并排序；**不会搜索 `SKILL.md` 或 `references/` 全文，也不会因为安装 Skill 就自动读取或执行它**。查询默认最多返回 5 个候选（`top_k` 上限 10），结果含匹配依据及说明文件路径；选择合适的 Skill 后，按需读完 `SKILL.md` 和相关参考资料，核实实际脚本路径。当前 `knowledge` 检索入口尚无索引。中文触发短语可匹配词间空格，但零散通用词的弱重合仍会被过滤；宜用任务原话或具体项目/服务关键词查询。已有信息足够时不需要检索。
+`search_skills` 从本机 SQLite 索引检索 Skill。索引以 `skills/` 下的各级 `SKILL.md` 为入口，沿目录内 Markdown 链接收集正文。索引按标题和长度分块，保存相对路径、行号、BM25 词项和 BGE-M3 向量。检索通过 LangGraph 融合 BM25 与语义候选，再调用 `bge-reranker-v2-m3` 重排。选用 Skill 时读取完整入口及相关原文。
 
-`chat_ai_framework` 是供 Git 管理的通用框架说明，指导查当前实例的 README、配置和运行入口，不保存某台机器的即时状态；提交、合并和部署后才能随项目分发。`linux_environment` 是本机单独维护的服务器环境说明；只在安装它的机器上能检索到，不随 Git 部署。涉及框架部署和当前主机服务时，分别核对项目文档、当前配置和实际运行状态。`skills/<目录>/manifest.yaml` 中的 `allowed_tools` 是技能说明元数据，**当前运行时不据此为 Skill 单独发放或收回工具权限**；不能把它当作隔离或安全策略。
+在已启动 BGE-M3 CPU 服务的项目环境中构建或更新索引。
+
+```bash
+python -m agent.workflows.skill_search.index
+```
+
+数据库是当前 `storage_dir` 下的 `skill_index.sqlite3`。可单独复制数据库。部署端读取原文和执行脚本时需有相同的 `skills/` 相对目录树。修改 Markdown 后重跑构建命令，脚本会复用内容和嵌入版本相同的向量，并在完成后原子替换数据库。嵌入与重排端点可在 `skill_search.embed_url` 和 `skill_search.rerank_url` 配置，默认分别使用 `127.0.0.1:8778/embed` 和 `127.0.0.1:8779/rerank`。systemd 用户服务样例在 `services/bge_embedding/`，模型使用部署机本地权重。
 
 工具权限由会话的 `approval.mode`、工具自身校验以及操作系统账户权限共同决定，不由检索结果改变。主、子 Agent 共用会话审批模式：
 
 | 模式 | 实际行为 |
 | --- | --- |
-| `audit`（审计） | `write_file`、`edit_file`、`bash`、`enable_mcp` 和已接入的 MCP 工具每次调用需人工批准；拒绝后该调用不执行。`search_resources`、`read_file`、`read_image` 等不走此审批，但仍受对应工具自身条件约束。 |
+| `audit`（审计） | `write_file`、`edit_file`、`bash`、`enable_mcp` 和已接入的 MCP 工具每次调用需人工批准；拒绝后该调用不执行。`search_skills`、`read_file`、`read_image` 等不走此审批，但仍受对应工具自身条件约束。 |
 | `full_access`（完全访问） | 跳过上述框架审批；**不**意味着 Skill 获得 sudo、绕过操作系统权限，或被允许超出用户任务范围操作。 |
 
 `bash` 以 workspace 为当前目录运行，但命令本身并非只读或受 workspace 文件沙箱限制，审计时批准前应检查命令和所涉路径；完全访问时尤其不要将不可信 Skill 中的脚本直接执行。`read_file` 可读绝对路径；`write_file` 在完全访问下可写绝对的工作区外路径（审计模式下只允许写工作区内），`edit_file` 仍限工作区。`read_image` 还要求模型声明视觉能力。动态 `enable_mcp(url)` 仅用于用户明确给出的 HTTP(S) 地址，或已安装 Skill 为当前任务启动并返回的本机回环地址；找到 Skill 本身不授权连接任意远端服务。配置中声明的 MCP 另按配置自动接入，其工具调用仍遵循会话审批模式。对第三方 Skill 的说明、脚本和权限边界应像对其他外部代码一样先核查。
 
 ### Skill 的 Git 管理
 
-Skill 仍统一放在项目 `skills/`，检索扫描目录和匹配逻辑不变，不依赖 Git 跟踪状态，不增加 profile 或额外本地目录。
+本工作树的 `skills/`、`skills_back/` 与 `storage/` 由 `.gitignore` 忽略。部署时按目标机器维护 Markdown、脚本与对应的 SQLite 索引。
 
-- 通用 Skill 随项目提交；本机路径、Conda、部署与维护等专属说明只在相应机器维护。
-- 当前本机专属的 `skills/linux_environment/` 已通过 `.gitignore` 精确忽略并退出 Git 跟踪，本地文件保留且仍可检索；其他 Skill 不受影响。
-- 新增机器专属 Skill 时，为其目录添加精确忽略规则；若已被跟踪，需用 `git rm -r --cached -- skills/<目录>` 退出跟踪，保留本地文件。
-- Git clone 不包含这些本机 Skill，需在目标机器自行维护；部署时不要整目录复制机器专属说明。`.gitignore` 不是权限隔离，也不会清除 Git 历史中的旧版本。
-- 本机 Skill 应单独备份，不能依赖 Git 恢复。
+### 网页搜索
 
-网页搜索普通和增强模式均请求最多 50 条候选。SearXNG 抓取前 15 个不同链接的正文。两种模式都会剔除没有正文或只有短加载占位内容的候选。网页搜索图位于 `agent/workflows/search/graph.py`，负责抓取和核验证据、按需补查、最后排序。本地 Skill 检索由 `agent/tools/search.py` 提供。
+网页搜索普通和增强模式均请求最多 50 条候选。SearXNG 抓取前 15 个不同链接的正文。两种模式都会剔除没有正文或只有短加载占位内容的候选。网页搜索图位于 `agent/workflows/web_search/graph.py`，负责抓取和核验证据、按需补查、最后排序。本地 Skill 检索图位于 `agent/workflows/skill_search/graph.py`。
 
-启用配置项 `mcp.web.search.rerank_url` 后，两路搜索共用本地 BGE 服务。每组问题、标题和正文片段合计最多 2,048 tokens，长文按段落拆分。DeepSeek 保留通过质量检查的候选原顺序，BGE 给每页选片段。SearXNG 用倒数排名融合上游与 BGE 排序。预览优先展示具体原文证据和已知时间。
+启用配置项 `mcp.web.search.rerank_url` 后，两路搜索共用本地 BGE 服务。每组问题、标题和正文片段合计最多 2,048 tokens，长文按段落拆分。DeepSeek 保留通过质量检查的候选原顺序，BGE 只为前 `limit` 条详细摘录选段。SearXNG 仍对全部可用候选用倒数排名融合上游与 BGE 排序。预览优先展示具体原文证据和已知时间。
 
-时效检查用于带明确时间意图的新闻、热搜和研究查询。实时新闻从昨天到今天，近期新闻近一周，近期研究近一年。发布日期和正文标注的数据时间分别显示。查询指定到分钟时，榜单证据需同时有实际排名与对应时刻。SearXNG 缺少满足时效的证据时补查一次，DeepSeek 返回时效提示。
+时效检查用于带明确时间意图的新闻、热搜和研究查询。实时新闻从昨天到今天，近期新闻近一周，近期研究近一年。发布日期和正文标注的数据时间分别显示。查询指定到分钟时，榜单证据需同时有实际排名与对应时刻。SearXNG 缺少满足时效的证据时补查一次。时效性热搜预览会标记时间不符或待核实的证据，并在顶部列出搜到的百度或微博官方榜单入口。缺少匹配时点的证据时，预览会提示无法确认榜单。
 
-网页搜索预览最多 200 行，单行最多 2,048 字符，整次最多 8,000 字符，含标题、URL 和文件定位。前 `limit` 条优先展示详细摘录（默认 5 条，每条最多 1,000 字符），其余条目在预算内展示简览。正文视图和索引支持分页，留存所有有正文的候选。
+网页搜索预览最多 200 行，单行最多 2,048 字符，整次最多 8,000 字符，含标题、URL 和文件定位。非时效查询的 `limit` 小于 10 时，前 `limit` 条优先展示能放入预算的来源全文。时效查询和超出全文预览预算的页面使用原文摘录，`limit` 达到 10 时也使用摘录。其余条目在预算内展示短摘录。正文视图和索引支持分页，留存所有有正文的候选。
 
 宿主机使用 `services/bge_reranker/bge-reranker.service` 启动本地推理服务，监听 `127.0.0.1:8779`，读取 `~/mydisk/models/bge-reranker-v2-m3`。运行环境需要 CUDA 版 PyTorch、Transformers、FastAPI 和 Uvicorn。`GET /health` 可检查模型是否已加载。其他实例可在配置里填写各自的服务地址。
 
-仅在认为有必要时使用 `search_resources`，例如用户指引或缺少资源；已有上下文足够则直接继续，不重复查询。搜索摘录不能代替选用 Skill 后的完整规则。
-
-AKShare Skill 与 Agent 共用项目 Python 环境（64 位 Python 3.11+）；部署时统一安装 `requirements.txt`。Skill 启动阶段只检查依赖并启动 MCP，不创建 venv 或联网安装软件。本地 Skill 使用说明中的 `{{python}}`、`{{skill_dir}}` 会在 `search_resources` 返回时替换为当前 Python 和 Skill 目录的 shell 引用，脚本路径无需模型推断。
+仅在认为有必要时使用 `search_skills`，例如用户指引或缺少资源；已有上下文足够则直接继续，不重复查询。搜索摘录不能代替选用 Skill 后的完整规则。

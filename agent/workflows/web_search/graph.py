@@ -28,7 +28,7 @@ _SEARCH_GRAPH = (
 
 def prepare_web_search(
     text: str, mcp: McpClient, context: ExecutionContext | None,
-    *, query: str = "", rerank_url: str = "", search_tool: str = "",
+    *, query: str = "", rerank_url: str = "", search_tool: str = "", detail_limit: int = 5,
 ) -> str:
     try:
         payload = json.loads(text)
@@ -38,6 +38,6 @@ def prepare_web_search(
         return text
     window = freshness_window(query, datetime.now(BEIJING).date())
     result = _SEARCH_GRAPH.invoke(
-        {"payload": payload}, context=SearchContext(mcp, context, query, search_tool, rerank_url, window),
+        {"payload": payload}, context=SearchContext(mcp, context, query, search_tool, rerank_url, window, detail_limit),
     )
     return json.dumps(result["payload"], ensure_ascii=False)

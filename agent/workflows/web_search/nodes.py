@@ -9,6 +9,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Literal, NotRequired, TypedDict
+from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -45,12 +46,38 @@ DATE = re.compile(r"(?<!\d)(20\d{2})[-/年](\d{1,2})[-/月](\d{1,2})(?!\d)")
 
 RANKING_QUERY = re.compile(r"热搜|热榜|实时榜|trending|live rankings?", re.I)
 CLOCK = re.compile(r"(?<!\d)([01]?\d|2[0-3])[:：]([0-5]\d)(?!\d)")
-SOURCE_TIME = re.compile(
-    r"(?:数据更新(?:于|时间)?|更新时间|更新于|榜单时间|采集(?:于|时间)|快照时间|截至|"
-    r"榜单快照(?:于)?|事件发生(?:于|时间)|事发时间|版本发布(?:于|时间)|last updated|snapshot(?: at)?)\s*[:：]?\s*"
-    r"(20\d{2}[-/年]\d{1,2}[-/月]\d{1,2})日?(?:[T \t]+([0-2]?\d[:：][0-5]\d))?",
-    re.I,
+_DATA_TIME_LABEL = (
+    r"数据更新(?:于|时间)?|更新时间|更新于|榜单时间|采集(?:于|时间)|快照时间|截至|"
+    r"榜单快照(?:于)?|last updated|snapshot(?: at)?"
 )
+_TIME_VALUE = (
+    r"\s*[:：]?\s*(20\d{2}[-/年]\d{1,2}[-/月]\d{1,2})日?"
+    r"(?:[T \t]+([0-2]?\d[:：][0-5]\d))?"
+)
+SOURCE_TIME = re.compile(
+    rf"(?:{_DATA_TIME_LABEL}|事件发生(?:于|时间)|事发时间|版本发布(?:于|时间)){_TIME_VALUE}", re.I,
+)
+RANKING_TIME = re.compile(rf"(?:{_DATA_TIME_LABEL}){_TIME_VALUE}", re.I)
+_OFFICIAL_RANKINGS = {
+    ("top.baidu.com", "/board"): ("百度热搜", "tab", "realtime"),
+    ("s.weibo.com", "/top/summary"): ("微博热搜", "cate", "realtimehot"),
+}
+
+
+def official_ranking_links(rows: list[dict]) -> dict[str, str]:
+    links = {}
+    for row in rows:
+        try:
+            url = urlsplit(row["url"])
+        except ValueError:
+            continue
+        board = _OFFICIAL_RANKINGS.get((url.netloc.lower(), url.path.rstrip("/")))
+        if url.scheme not in {"http", "https"} or board is None:
+            continue
+        name, parameter, value = board
+        if parse_qs(url.query, keep_blank_values=True).get(parameter, [value]) == [value]:
+            links[name] = f"https://{url.netloc.lower()}{url.path.rstrip('/')}?{parameter}={value}"
+    return links
 
 
 class SearchState(TypedDict):
@@ -66,6 +93,7 @@ class SearchContext:
     search_tool: str
     rerank_url: str
     window: tuple[date, date] | None
+    detail_limit: int
 
 
 def prepare_candidates(state: SearchState, runtime: Runtime[SearchContext]) -> SearchState:
@@ -75,6 +103,8 @@ def prepare_candidates(state: SearchState, runtime: Runtime[SearchContext]) -> S
     if payload.get("backend") == "searxng":
         rows = [dict(row) for row in rows]
         _fetch_bodies(ctx.mcp, rows, ctx.execution)
+    if ctx.window is not None and RANKING_QUERY.search(ctx.query):
+        payload["official_rankings"] = official_ranking_links(rows)
     kept = [dict(row) for row in _usable_rows(rows)]
     if len(kept) != len(rows):
         payload["without_body_count"] = len(rows) - len(kept)
@@ -99,7 +129,10 @@ def after_candidates(
 def supplement_candidates(state: SearchState, runtime: Runtime[SearchContext]) -> SearchState:
     ctx = runtime.context
     payload = dict(state["payload"])
-    followup = _followup_results(ctx.mcp, ctx.search_tool, ctx.query, set(state["seen"]), ctx.execution)
+    candidates = _followup_results(ctx.mcp, ctx.search_tool, ctx.query, set(state["seen"]), ctx.execution)
+    if RANKING_QUERY.search(ctx.query):
+        payload["official_rankings"] = {**payload["official_rankings"], **official_ranking_links(candidates)}
+    followup = _usable_rows(candidates)
     if ctx.window is not None:
         for row in followup:
             annotate_freshness(row, ctx.query, ctx.window)
@@ -114,7 +147,7 @@ def rank_candidates(state: SearchState, runtime: Runtime[SearchContext]) -> Sear
     rows = payload["results"]
     payload["total"] = len(rows)
     if rows and ctx.query.strip() and ctx.rerank_url:
-        rerank_results(payload, ctx.query, ctx.rerank_url, ctx.execution)
+        rerank_results(payload, ctx.query, ctx.rerank_url, ctx.execution, detail_limit=ctx.detail_limit)
     if ctx.window is not None:
         if payload.get("backend") == "searxng":
             priority = {"confirmed": 0, "unverified": 1, "outside": 2}
@@ -153,7 +186,7 @@ def _followup_results(
                 seen.add(row["url"])
                 candidates.append(row)
         _fetch_bodies(mcp, candidates, context)
-        return _usable_rows(candidates)
+        return candidates
     except RunCancelled:
         raise
     except Exception:
@@ -219,7 +252,9 @@ def _date(match: re.Match | None) -> date | None:
 def freshness_window(query: str, today: date) -> tuple[date, date] | None:
     dates = [value for match in DATE.finditer(query) if (value := _date(match)) is not None]
     immediate, recent = bool(IMMEDIATE.search(query)), bool(RECENT.search(query))
-    if NEWS.search(query) and (immediate or recent or dates):
+    if RANKING_QUERY.search(query) and (immediate or recent or dates or CLOCK.search(query)):
+        days = 7 if recent and not (immediate or dates or CLOCK.search(query)) else 0
+    elif NEWS.search(query) and (immediate or recent or dates):
         days = 1 if immediate else 7 if recent else 0
     elif RESEARCH.search(query) and (immediate or recent):
         days = 365
@@ -245,8 +280,8 @@ def publication_date(row: dict) -> date | None:
     return _date(match) if match else None
 
 
-def evidence_time(text: str) -> tuple[str, bool] | None:
-    for match in SOURCE_TIME.finditer(text):
+def evidence_time(text: str, pattern: re.Pattern = SOURCE_TIME) -> tuple[str, bool] | None:
+    for match in pattern.finditer(text):
         day = _date(DATE.fullmatch(match[1]))
         if day is None:
             continue
@@ -261,14 +296,14 @@ def evidence_time(text: str) -> tuple[str, bool] | None:
 def annotate_freshness(row: dict, query: str, window: tuple[date, date]) -> int:
     """Group timed evidence, unresolved evidence and evidence outside the requested window."""
     ranked_list = bool(RANKING_QUERY.search(query))
-    observed = evidence_time(row["content"])
+    observed = evidence_time(row["content"], RANKING_TIME if ranked_list else SOURCE_TIME)
     clock = CLOCK.search(query)
     published = publication_date(row)
     if published:
         row["published_date"] = published.isoformat()
     has_rankings = ranked_list and bool(ranking_lines(row["content"]))
     # A live page can keep its initial publication date long after the data updates.
-    timestamp = None if has_rankings else published
+    timestamp = None if ranked_list else published
     if observed:
         row["evidence_time"] = observed[0]
         timestamp = date.fromisoformat(observed[0][:10])
@@ -282,15 +317,21 @@ def annotate_freshness(row: dict, query: str, window: tuple[date, date]) -> int:
     elif requested_time and observed and observed[1] and observed[0] != requested_time:
         status = "outside"
     elif ranked_list:
-        status = "confirmed" if has_rankings and observed and (not requested_time or observed[1]) else "unverified"
+        needs_clock = requested_time or IMMEDIATE.search(query)
+        status = "confirmed" if has_rankings and observed and (not needs_clock or observed[1]) else "unverified"
     else:
         status = "confirmed" if timestamp and (not requested_time or (observed and observed[1])) else "unverified"
     row["freshness"] = status
     return {"confirmed": 0, "unverified": 1, "outside": 2}[status]
 
 
-def rerank_results(payload: dict, query: str, url: str, context: ExecutionContext | None) -> None:
-    rows = payload["results"]
+def rerank_results(
+    payload: dict, query: str, url: str, context: ExecutionContext | None, *, detail_limit: int,
+) -> None:
+    all_rows = payload["results"]
+    deepseek = payload.get("backend") == "deepseek"
+    # DeepSeek keeps its order; only detailed previews need model-picked passages.
+    rows = all_rows[:detail_limit] if deepseek else all_rows
     if context:
         context.cancellation.raise_if_cancelled()
     documents = [{"title": row.get("title") or "", "text": row["content"]} for row in rows]
@@ -310,7 +351,7 @@ def rerank_results(payload: dict, query: str, url: str, context: ExecutionContex
                     or not 0 <= start <= end <= len(rows[index]["content"])):
                 raise ValueError("Invalid rerank result")
             ranked[index] = {**rows[index], "bge_score": score, "bge_passage": [start, end]}
-        if payload.get("backend") == "deepseek":
+        if deepseek:
             indices = range(len(rows))
         else:
             by_score = sorted(ranked, key=lambda i: (-ranked[i]["bge_score"], i))
@@ -319,7 +360,7 @@ def rerank_results(payload: dict, query: str, url: str, context: ExecutionContex
             indices = sorted(ranked, key=lambda i: (
                 -(1 / (61 + i) + 1 / (60 + bge_positions[i])), i,
             ))
-        payload["results"] = [ranked[i] for i in indices]
+        payload["results"] = [ranked[i] for i in indices] + all_rows[len(rows):]
         payload["reranker"] = "bge-reranker-v2-m3"
     except (httpx.HTTPError, KeyError, TypeError, ValueError, OverflowError) as exc:
         logger.warning("BGE rerank unavailable (%s), keeping search order", type(exc).__name__)
@@ -346,6 +387,9 @@ def web_search_output(
     if not all(isinstance(row, dict) and isinstance(row.get("url"), str) for row in rows):
         return text
     terms = query_terms(query)
+    ranking_query = bool(RANKING_QUERY.search(query))
+    time_sensitive = bool(data.get("freshness_window"))
+    timed_ranking = ranking_query and time_sensitive
     sections = []
     for index, row in enumerate(rows, 1):
         title = _string(row.get("title")) or "（无标题）"
@@ -358,7 +402,7 @@ def web_search_output(
         if (isinstance(passage, list) and len(passage) == 2
                 and all(type(at) is int for at in passage) and 0 <= passage[0] < passage[1] <= len(content)):
             source = content[passage[0]:passage[1]]
-        ranking = ranking_lines(content) if RANKING_QUERY.search(query) else []
+        ranking = ranking_lines(content) if ranking_query else []
         if ranking:
             source = "\n".join(ranking)
         _, excerpt = extract_brief(source, terms, max_chars=min(2 * context_chars, 900))
@@ -372,7 +416,7 @@ def web_search_output(
             metadata,
             "[来源正文]\n" + content if content else "[来源正文未提供]",
             "[上游片段]\n" + snippet if snippet else "",
-            "[上游摘要，非原文摘录]\n" + upstream_summary if upstream_summary else "",
+            "[上游摘要]\n" + upstream_summary if upstream_summary else "",
         ) if part)
         published = row.get("published_date") or row.get("date")
         observed = row.get("evidence_time")
@@ -381,34 +425,27 @@ def web_search_output(
             prefix.append(f"发布日期 {published}")
         if observed:
             prefix.append(f"正文标注的数据时间 {observed}")
-        note = {"unverified": "时效待核实", "outside": "证据时间超出查询范围"}.get(row.get("freshness"))
-        if note:
-            prefix.append(note)
-        summary = "\n".join([*prefix, "证据摘录：" + (excerpt or "暂无可引用的摘录。")])
-        brief_matched, brief = extract_brief(source, terms)
-        brief_label = "简览（原文抽取，非模型总结）" if brief_matched else "简览（无字面命中，仅来源原文）"
-        brief = "\n".join([*prefix, brief_label + "：" + (brief or "暂无可引用的摘录。")])
-        sections.append(TextSection(header, summary, body, brief))
-    order = "保留上游顺序"
-    if data.get("reranker") == "bge-reranker-v2-m3":
-        order = ("保留 DeepSeek 原顺序，BGE 选段" if data.get("backend") == "deepseek"
-                 else "融合 SearXNG 和 BGE 名次")
-    elif data.get("reranker") == "unavailable":
-        order = "BGE 暂不可用，使用上游顺序"
-    intro = (f"网页搜索：{query}\n后端：{data.get('backend', 'unknown')}；实际返回 {len(rows)} 条。\n"
-             f"前 {min(detail_limit, len(rows))} 条优先详细摘录，其余为短句简览；{order}。\n"
-             "总预览预算不足时详细摘录会标注省略；简览放不下则仅列标题/URL及定位或省略。\n"
-             "简览通过关键词评分抽取原文，不是模型总结；完整结果见落盘索引和正文。")
+        if timed_ranking:
+            if row.get("freshness") == "outside":
+                prefix.append("榜单时间与查询时点不符")
+            elif row.get("freshness") == "unverified":
+                prefix.append("榜单时效待核实" if observed else "榜单时间待核实")
+        summary = "\n".join([*prefix, "证据摘录：" + excerpt] if excerpt else prefix)
+        _, brief = extract_brief(source, terms)
+        brief = "\n".join(part for part in (" · ".join(prefix), brief) if part)
+        full_text = None
+        if content and not time_sensitive and index <= detail_limit < 10:
+            full_text = "\n".join([*prefix, *content.splitlines()])
+        sections.append(TextSection(header, summary, body, brief, full_text=full_text))
+    intro = f"网页搜索：{query}\n后端：{data.get('backend', 'unknown')}；实际返回 {len(rows)} 条。"
     if data.get("without_body_count") and not rows:
         intro = (f"网页搜索：{query}\n后端：{data.get('backend', 'unknown')}。"
                  f"找到 {data['without_body_count']} 条候选，但未取得可用正文。")
-    if window := data.get("freshness_window"):
-        intro += (f"\n时效区间 {window[0]} 至 {window[1]}（北京时间）。"
-                  f"有 {data['fresh_result_count']} 条候选通过当前时效检查。")
-        if data.get("supplementary_search"):
-            intro += "已尝试追加一次原始来源或快照搜索。"
+    if timed_ranking:
         if not data["fresh_result_count"]:
-            intro += "当前证据无法确认所问时点，请补查来源原页或历史快照。"
+            intro += "\n当前证据无法确认所问时点的榜单。"
+        for name, url in data["official_rankings"].items():
+            intro += f"\n{name}官方入口 {url}"
     if data.get("unresponsive_engines"):
         intro += "\n部分引擎不可用：" + json.dumps(data["unresponsive_engines"], ensure_ascii=False)
     return ToolResult(text, preview=intro, sections=sections, detail_limit=detail_limit)

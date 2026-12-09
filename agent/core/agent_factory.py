@@ -50,6 +50,7 @@ def build_agent(runtime) -> AgentRuntime:
             servers[event["alias"]] = event["url"]
     tools = ToolRouter(workspace, McpClient(servers),
                        read_file_config=config.read_file,
+                       storage_dir=config.storage_dir, skill_search_config=config.skill_search,
                        web_search_config=config.mcp.get("web", {}).get("search", {}),
                        delegate=partial(registry.delegate, runtime.session.id) if main else None,
                        watch=partial(registry.monitor(runtime.session.id).watch,

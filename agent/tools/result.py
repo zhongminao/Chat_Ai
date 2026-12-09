@@ -9,6 +9,7 @@ class TextSection:
     summary: str
     body: str
     brief: str | None = None
+    full_text: str | None = None
 
 
 @dataclass(frozen=True)

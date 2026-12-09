@@ -83,20 +83,18 @@ SUBMIT_SCHEMA = {"type": "function", "function": {
         "required": ["content"], "additionalProperties": False}}}
 
 
-SEARCH_SCHEMA = {"type": "function", "function": {
-    "name": "search_resources",
-    "description": ("仅在认为有必要时搜索本地资源，例如用户指引查找，或缺少任务所需资源、脚本、说明。已有上下文足够时直接继续，不重复检索。当前仅有少量 Skill，尚无知识库。用任务关键词查询，"
-                    "无需预先知道 Skill 名称。返回匹配依据、相关原文摘录及完整说明定位；"
-                    "选用 Skill 后读取完整说明再执行，不能用摘录代替规则。本工具只检索，不运行脚本或连接服务。"),
+SKILL_SEARCH_SCHEMA = {"type": "function", "function": {
+    "name": "search_skills",
+    "description": ("搜索本地 Skill Markdown，适合需要查找说明、流程或脚本时。"
+                    "用任务原话或关键词查询。结果给出相关原文和入口路径。"
+                    "选用 Skill 后读取完整入口及所需参考文档。"),
     "parameters": {"type": "object", "properties": {
-        "query": {"type": "string", "description": "用户需求、文件类型或所需能力的关键词；可以直接使用用户原话。"},
-        "resource_type": {"type": "string", "enum": ["skill", "knowledge"], "default": "skill",
-                          "description": "Resource scope. Omit it to search skills."},
+        "query": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "要查找的任务或能力。"},
         "top_k": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5}
     }, "required": ["query"], "additionalProperties": False}}}
 
 
-TOOL_SCHEMAS = [SEARCH_SCHEMA,
+TOOL_SCHEMAS = [SKILL_SEARCH_SCHEMA,
     {"type": "function", "function": {
         "name": "read_image",
         "description": "Read an existing local PNG/JPEG/WebP image with model vision and save it in the session. Returns session_path and a Markdown image reference. To show the image to the user, copy the returned Markdown into your reply or report; omit it when only inspecting. Do not use local file paths as image links or invent URLs. Input must be a local filesystem path, not Markdown or an /api image URL.",

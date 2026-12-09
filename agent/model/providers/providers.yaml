@@ -66,4 +66,4 @@ providers:
       Qwen4-35B-A3B:
         vision: true
         input_modalities: [text, image]
-        context_window: 65536
+        context_window: 131072

@@ -6,6 +6,7 @@ from pathlib import Path
 from ..model.catalog import ModelCatalog
 from ..tools.approval import MODES
 from ..tools.extractive import DEFAULT_CONTEXT_CHARS
+from ..workflows.skill_search.index import EMBED_URL, RERANK_URL
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -25,6 +26,7 @@ class Config:
     context: dict = field(default_factory=dict)
     approval_mode: str = "audit"
     read_file: dict[str, int] = field(default_factory=dict)
+    skill_search: dict[str, str] = field(default_factory=dict)
 
 
 def _path(root: Path, value: str) -> Path:
@@ -106,6 +108,14 @@ def load(path: Path | None = None) -> Config:
     rerank_url = web_search.get("rerank_url", "")
     if not isinstance(rerank_url, str) or (rerank_url and not rerank_url.startswith(("http://", "https://"))):
         raise ValueError("config.yaml: mcp.web.search.rerank_url 必须为 HTTP(S) URL 或空字符串")
+    skill_search = data.get("skill_search", {})
+    if not isinstance(skill_search, dict):
+        raise ValueError("config.yaml: skill_search 必须为配置映射")
+    skill_search = {**{"embed_url": EMBED_URL, "rerank_url": RERANK_URL}, **skill_search}
+    for key in ("embed_url", "rerank_url"):
+        url = skill_search[key]
+        if not isinstance(url, str) or (url and not url.startswith(("http://", "https://"))):
+            raise ValueError(f"config.yaml: skill_search.{key} 必须为 HTTP(S) URL 或空字符串")
     storage_dir = _path(root, data.get("storage_dir", "storage"))
     approval_mode = (data.get("approval") or {}).get("mode", "audit")
     if approval_mode not in MODES:
@@ -114,6 +124,7 @@ def load(path: Path | None = None) -> Config:
     return Config(
         model=catalog.default().as_dict(),
         storage_dir=storage_dir,
+        skill_search=skill_search,
         providers_file=providers_file,
         spill=spill,
         read_file=read_file,

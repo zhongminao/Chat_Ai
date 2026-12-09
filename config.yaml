@@ -19,7 +19,7 @@ context:
     deepseek: 524288  # DeepSeek Flash：512 Ki tokens。
     local-qwen3-coder-30b: 64000
     local-qwen3p6-35b: 60000
-    qwen: 56000  # Qwen4-35B-A3B：64K 上下文，预留生成余量。
+    qwen: 120000  # Qwen4-35B-A3B：128K 窗口，预留生成余量。
   prompt_file: ./prompts/context_compaction.md
 
 

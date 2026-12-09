@@ -4,12 +4,13 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import httpx
 from mcp import types
 
 from agent.tools.result import ToolResult
 from agent.tools.router import ToolRouter
 from agent.tools.extractive import extract_context
-from agent.workflows.search.nodes import freshness_window, web_search_output
+from agent.workflows.web_search.nodes import freshness_window, rerank_results, web_search_output
 
 
 class SearchOutputTests(unittest.TestCase):
@@ -61,7 +62,10 @@ class SearchOutputTests(unittest.TestCase):
         self.assertEqual(output.text, raw)
         self.assertEqual(output.detail_limit, 6)
         self.assertEqual(len(output.sections), 50)
-        self.assertIn("非模型总结", output.sections[-1].brief)
+        self.assertIn("residual policy", output.sections[-1].brief)
+        self.assertNotIn("简览", output.sections[-1].brief)
+        self.assertEqual(output.sections[5].full_text, rows[5]["content"])
+        self.assertIsNone(output.sections[6].full_text)
         self.assertNotIn("Generated summary", output.sections[-1].brief)
         self.assertIn("Generated summary", output.sections[-1].body)
 
@@ -88,7 +92,8 @@ class SearchOutputTests(unittest.TestCase):
                                    if s["function"]["name"] == "mcp_web_search")
                 self.assertIn("外网搜索请设置 enhanced=true", description)
                 self.assertIn("付费 DeepSeek Search 渠道", description)
-                self.assertIn("limit 只控制", description)
+                self.assertIn("来源原文标注的榜单更新时间", description)
+                self.assertIn("具体时分", description)
                 self.assertEqual(schema["function"]["description"], "old")
 
     def test_searxng_router_only_keeps_fetched_bodies(self):
@@ -135,39 +140,63 @@ class SearchOutputTests(unittest.TestCase):
                 self.assertEqual(json.loads(output.text)["results"], [])
                 self.assertIn("未取得可用正文", output.preview)
 
-    def test_deepseek_preserves_order_and_uses_winning_passage(self):
+    def test_deepseek_only_sends_detail_limit_of_usable_rows_and_preserves_all_bodies(self):
         rows = [
             {"url": "https://example.com/first", "content": "Early source."},
             {"url": "https://example.com/second", "content": "Background. The evidence is here."},
+            {"url": "https://example.com/third", "content": "Additional evidence."},
         ]
         mcp = Mock()
         mcp.schemas = [{"type": "function", "function": {"name": "mcp_web_search"}}]
         mcp.tools = {"mcp_web_search": ("web", "search")}
         mcp.call.return_value = types.CallToolResult(content=[], structured_content={
-            "backend": "deepseek", "results": rows,
+            "backend": "deepseek", "results": [{"url": "https://example.com/missing"}, *rows],
         })
         router = ToolRouter(Path("."), mcp, web_search_config={"rerank_url": "http://localhost/rerank"})
-        with patch("agent.workflows.search.nodes.httpx.post") as post:
+        with patch("agent.workflows.web_search.nodes.httpx.post") as post:
             post.return_value.json.return_value = {"results": [
                 {"index": 1, "score": 6, "start": 12, "end": len(rows[1]["content"])},
                 {"index": 0, "score": 1, "start": 0, "end": len(rows[0]["content"])},
             ]}
-            output = router.call("mcp_web_search", {"query": "evidence"})
-            self.assertEqual(post.call_args.kwargs["json"]["documents"][1]["text"], rows[1]["content"])
-            self.assertEqual([row["url"] for row in json.loads(output.text)["results"]],
-                             [row["url"] for row in rows])
+            output = router.call("mcp_web_search", {"query": "evidence", "limit": 2})
+            data = json.loads(output.text)
+            self.assertEqual([doc["text"] for doc in post.call_args.kwargs["json"]["documents"]],
+                             [row["content"] for row in rows[:2]])
+            self.assertEqual([row["url"] for row in data["results"]], [row["url"] for row in rows])
+            self.assertEqual(data["total"], 3)
+            self.assertEqual(data["results"][-1], rows[-1])
+            self.assertIn("Additional evidence.", output.sections[-1].body)
+            self.assertIn("Additional evidence.", output.sections[-1].brief)
             self.assertIn("The evidence is here.", output.sections[1].summary)
             self.assertNotIn("Background", output.sections[1].summary)
             self.assertIn("Background", output.sections[1].body)
 
-            post.return_value.json.return_value = {"results": []}
-            output = router.call("mcp_web_search", {"query": "evidence"})
-            self.assertIn("使用上游顺序", output.preview)
-            self.assertEqual(json.loads(output.text)["results"], rows)
+            for exc in (None, httpx.ReadTimeout("reranker took too long")):
+                with self.subTest(exc=exc):
+                    post.side_effect = exc
+                    post.return_value.json.return_value = {"results": []}
+                    output = router.call("mcp_web_search", {"query": "evidence", "limit": 2})
+                    self.assertEqual(json.loads(output.text)["reranker"], "unavailable")
+                    self.assertNotIn("上游顺序", output.preview)
+                    self.assertIn("The evidence is here.", output.sections[1].summary)
+                    self.assertEqual(json.loads(output.text)["results"], rows)
+
+    def test_searxng_reranks_all_candidates_even_with_small_detail_limit(self):
+        rows = [{"url": str(i), "content": f"Body {i}"} for i in range(3)]
+        payload = {"backend": "searxng", "results": rows}
+        with patch("agent.workflows.web_search.nodes.httpx.post") as post:
+            post.return_value.json.return_value = {"results": [
+                {"index": i, "score": (0, 9, 4)[i], "start": 0, "end": 6}
+                for i in range(len(rows))
+            ]}
+            rerank_results(payload, "evidence", "http://localhost/rerank", None, detail_limit=1)
+        self.assertEqual(len(post.call_args.kwargs["json"]["documents"]), 3)
+        self.assertEqual(payload["reranker"], "bge-reranker-v2-m3")
+        self.assertEqual(payload["results"][0]["url"], "1")
 
     def test_freshness_applies_only_to_time_sensitive_subjects(self):
         today = date(2026, 12, 7)
-        self.assertEqual(freshness_window("实时微博热搜榜", today), (date(2026, 12, 6), today))
+        self.assertEqual(freshness_window("实时微博热搜榜", today), (today, today))
         self.assertEqual(freshness_window("2026年11月2日 山西新闻", today),
                          (date(2026, 11, 2), date(2026, 11, 2)))
         self.assertEqual(freshness_window("最近发表的癌症免疫治疗论文", today),
@@ -189,7 +218,7 @@ class SearchOutputTests(unittest.TestCase):
             "backend": "deepseek", "results": rows,
         })
         router = ToolRouter(Path("."), mcp, web_search_config={"rerank_url": "http://localhost/rerank"})
-        with patch("agent.workflows.search.nodes.httpx.post") as post:
+        with patch("agent.workflows.web_search.nodes.httpx.post") as post:
             post.return_value.json.return_value = {"results": [
                 {"index": i, "score": 10 - i, "start": 0, "end": len(row["content"])}
                 for i, row in enumerate(rows)
@@ -201,9 +230,40 @@ class SearchOutputTests(unittest.TestCase):
             self.assertEqual([row["freshness"] for row in data["results"]],
                              ["outside", "unverified", "confirmed"])
             self.assertIn("发布日期", output.sections[0].summary)
+            self.assertTrue(all(section.full_text is None for section in output.sections))
+            self.assertNotIn("时效", output.preview)
+            self.assertNotIn("时效待核实", output.sections[0].summary)
             output = router.call("mcp_web_search", {"query": "交通规划史"})
+            self.assertEqual(output.sections[0].full_text, "发布日期 2025年08月26\nHighly relevant old article")
             self.assertEqual([row["url"] for row in json.loads(output.text)["results"]],
                              [row["url"] for row in rows])
+
+    def test_timed_rankings_show_time_status_and_surface_official_links_without_bodies(self):
+        ranking = "\n1. 第一条热点\n2. 第二条热点\n3. 第三条热点"
+        rows = [
+            {"url": "https://example.com/old", "content": "榜单时间 2026-09-20 09:20" + ranking},
+            {"url": "https://example.com/unknown", "date": "2026-12-10", "content": ranking},
+            {"url": "https://example.com/day-only", "content": "榜单时间 2026-12-10" + ranking},
+            {"url": "https://s.weibo.com.evil.example/top/summary", "content": ranking},
+            {"url": "https://s.weibo.com/top/summary?cate=realtimehot"},
+        ]
+        mcp = Mock()
+        mcp.schemas = [{"type": "function", "function": {"name": "mcp_web_search"}}]
+        mcp.tools = {"mcp_web_search": ("web", "search")}
+        mcp.call.return_value = types.CallToolResult(content=[], structured_content={
+            "backend": "deepseek", "results": rows,
+        })
+        output = ToolRouter(Path("."), mcp).call(
+            "mcp_web_search", {"query": "2026年12月10日 实时微博热搜榜", "limit": 4},
+        )
+        self.assertIn("当前证据无法确认所问时点", output.preview)
+        self.assertIn("微博热搜官方入口 https://s.weibo.com/top/summary?cate=realtimehot", output.preview)
+        self.assertNotIn("evil.example", output.preview)
+        self.assertIn("榜单时间与查询时点不符", output.sections[0].summary)
+        self.assertIn("榜单时间待核实", output.sections[1].summary)
+        self.assertIn("榜单时效待核实", output.sections[2].summary)
+        self.assertEqual(len(output.sections), 4)
+        self.assertTrue(all(section.full_text is None for section in output.sections))
 
     def test_searxng_retries_missing_timed_rankings_and_discards_loading_shell(self):
         shell, archive, snapshot = (f"https://example.com/{name}" for name in ("shell", "archive", "snapshot"))
