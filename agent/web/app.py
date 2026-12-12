@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 import threading
 from pathlib import Path
 from typing import Literal
+from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -10,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, model_validator
 
 from ..core.session_registry import SessionRegistry
-from ..core.session_runtime import SessionRuntime, SessionBusy
+from ..core.session_runtime import MessageIdConflict, SessionRuntime, SessionBusy
 from ..tools.questions import QuestionConflict, QuestionNotFound
 from ..model.discovery import refresh_catalog
 from ..agentsessionstate.commands import SwitchModel
@@ -24,10 +25,14 @@ from .history import history_page
 from .shutdown import shutdown_signals
 
 
-class SendMessageRequest(BaseModel):
+class MessagePayload(BaseModel):
     content: str = ""
     images: list[str] = Field(default_factory=list)
     files: list[str] = Field(default_factory=list)
+
+
+class SendMessageRequest(MessagePayload):
+    client_message_id: UUID
 
 
 class SwitchModelRequest(BaseModel):
@@ -51,7 +56,7 @@ class UpdateSessionRequest(BaseModel):
         return self
 
 
-class GuidanceRequest(SendMessageRequest):
+class GuidanceRequest(MessagePayload):
     message_id: str = Field(min_length=1, max_length=128)
 
 
@@ -89,14 +94,15 @@ registry = SessionRegistry()
 session_store = registry.store
 
 
+@app.exception_handler(MessageIdConflict)
 @app.exception_handler(SessionBusy)
 @app.exception_handler(ValueError)
 @app.exception_handler(FileNotFoundError)
 async def business_error(request: Request, exc: Exception):
     missing = isinstance(exc, FileNotFoundError)
     detail = "Session not found" if missing and str(exc) == request.path_params.get("session_id") else str(exc)
-    return JSONResponse(status_code=404 if missing else 409 if isinstance(exc, SessionBusy) else 400,
-                        content={"detail": detail})
+    conflict = isinstance(exc, (SessionBusy, MessageIdConflict))
+    return JSONResponse(status_code=404 if missing else 409 if conflict else 400, content={"detail": detail})
 
 
 def directory_for(session_id: str) -> Path:
@@ -231,9 +237,13 @@ def switch_model(session_id: str, request: SwitchModelRequest):
 
 @app.post("/api/sessions/{session_id}/messages")
 def send(session_id: str, message: SendMessageRequest):
-    content = FileStore(directory_for(session_id)).format_message(message.content, message.files)
-    runtime(session_id).enqueue(UserInput(content, tuple(message.images)))
-    return {"accepted": True}
+    """Accept one normal send per UUID. An ACK may include its real started_seq.
+
+    An ACK with interrupted=true denotes an earlier accepted attempt lost before
+    turn.started; retrying that UUID never executes it again. A busy rejection
+    for a new UUID does not consume that UUID or steer the running turn.
+    """
+    return runtime(session_id).enqueue_web(str(message.client_message_id), message.content, message.images, message.files)
 
 
 @app.post('/api/sessions/{session_id}/guidance')

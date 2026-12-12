@@ -8,6 +8,7 @@ MAX_IMAGES = 8
 class UserInput:
     text: str = ""
     images: tuple[str, ...] = ()
+    client_message_id: str | None = None  # Only normal Web sends have this receipt ID.
 
     def __post_init__(self):
         object.__setattr__(self, "images", tuple(self.images))

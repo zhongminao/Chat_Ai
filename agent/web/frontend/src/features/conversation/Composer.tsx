@@ -23,7 +23,7 @@ interface Props {
   modelsRefreshing: boolean; modelsError: string | null; onRefreshModels: () => Promise<void>;
   sessionId: string | null; images: ImageAsset[];
   onUploaded: (image: ImageAsset) => void;
-  onSend: (text: string, images: string[], files: string[]) => Promise<boolean>;
+  onSend: (text: string, images: string[], files: string[]) => boolean | Promise<boolean>;
   onGuide: (id: string, text: string, images: string[], files: string[]) => Promise<boolean>;
   acceptedGuidance: string[];
   onStop: () => Promise<boolean>;
@@ -32,8 +32,7 @@ interface Props {
 
 export function Composer(props: Props) {
   const [text, setText] = useState(() => readTextDraft(props.sessionId));
-  const [waitingToSend, setWaitingToSend] = useState(false);
-  function updateText(value: string) { writeTextDraft(props.sessionId, value); setText(value); setWaitingToSend(false); }
+  function updateText(value: string) { writeTextDraft(props.sessionId, value); setText(value); }
   const textarea = useRef<HTMLTextAreaElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -66,19 +65,9 @@ export function Composer(props: Props) {
   const canEditImages = canEditFiles;
   const hasInput = Boolean(text.trim() || draft.ids.length || fileDraft.files.length);
   const stopAction = props.busy && !hasInput;
-  const disabled = props.connectionFailed || (props.readOnly && !stopAction) || Boolean(props.pending) || waitingToSend ||
+  const disabled = props.readOnly || Boolean(props.pending) || (props.sessionId === null && !props.ready) ||
     (stopAction && (!props.ready || !props.connected)) ||
     (!stopAction && (draft.uploading || fileDraft.uploading || !hasInput));
-  useEffect(() => {
-    if (props.connectionFailed) { setWaitingToSend(false); return; }
-    if (!waitingToSend || !props.ready || !props.connected || props.pending) return;
-    setWaitingToSend(false);
-    // A send requested while loading must not silently become guidance or
-    // a stop action when the execution state changes in the meantime.
-    if (!props.busy && !props.readOnly && !draft.uploading && !fileDraft.uploading && hasInput) {
-      void send();
-    }
-  }, [waitingToSend, props.ready, props.connected, props.connectionFailed, props.pending, props.busy, props.readOnly]);
   async function send() {
     const content = text;
     const images = [...draft.ids];
@@ -92,8 +81,6 @@ export function Composer(props: Props) {
 
   async function submit() {
     if (disabled) return;
-    if (!props.ready || !props.connected) { setWaitingToSend(true); return; }
-    if (waitingToSend) setWaitingToSend(false);
     if (stopAction) { await props.onStop(); return; }
     if (props.busy) {
       const content = text;
@@ -108,7 +95,6 @@ export function Composer(props: Props) {
 
   const notice = props.connectionFailed ? '连接失败，请重新打开会话'
     : props.pending === 'stop' ? '正在停止…'
-    : waitingToSend ? '等待会话就绪后提交…'
     : !props.connected ? '连接中…'
     : !props.ready ? '正在恢复会话…' : null;
 

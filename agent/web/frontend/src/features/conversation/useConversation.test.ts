@@ -37,7 +37,7 @@ vi.mock('react', () => ({
     hooks.pending.push(() => { effect.cleanup?.(); effect.cleanup = setup() || undefined; });
   },
 }));
-vi.mock('../../api/client', () => ({ api: { history: vi.fn() } }));
+vi.mock('../../api/client', () => ({ api: { history: vi.fn(), send: vi.fn() } }));
 vi.mock('../../api/events', () => ({ SessionStream: class {
   setTargets(targets: Map<string, StreamTarget>) { hooks.targets = targets; }
   stop() { hooks.targets.clear(); }
@@ -131,5 +131,45 @@ describe('conversation connection recovery', () => {
     reopened.ready(2);
     expect(render('one')).toMatchObject({ ready: true, connected: true, connectionFailed: false, error: null });
     expect(api.history).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('optimistic sends', () => {
+  it('shows two local messages before the network responds, with independent retry IDs', async () => {
+    let fail!: (e: Error) => void;
+    vi.mocked(api.send).mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }))
+      .mockRejectedValueOnce(new Error('offline'));
+    const view = render('two');
+    expect(view.send('A', ['img'], ['file'])).toBe(true);
+    expect(view.send('B', [], [])).toBe(true);
+    expect(render('two').outbox.map(m => [m.content, m.retry])).toEqual([['A', false], ['B', false]]);
+    expect(render('two').busy).toBe(false);
+    fail(new Error('offline'));
+    await Promise.resolve();
+    const [a, b] = render('two').outbox;
+    expect(a.retry && b.retry).toBe(true);
+    expect(a.id).not.toBe(b.id);
+    vi.mocked(api.send).mockRejectedValueOnce(new Error('busy'));
+    render('two').retryMessage(b.id);
+    expect(api.send).toHaveBeenLastCalledWith('two', 'B', [], [], b.id);
+    await Promise.resolve();
+    expect(render('two').outbox).toEqual([a, b]);
+  });
+
+  it('merges a turn event arriving before the lost HTTP reply without marking it failed', async () => {
+    let fail!: (e: Error) => void;
+    vi.mocked(api.send).mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    render('two'); await Promise.resolve(); render('two');
+    const target = initialize('two', 2, false);
+    target.ready(2);
+    render('two').send('new message', [], []);
+    const id = render('two').outbox[0].id;
+    target.events([{ type: 'turn.started', seq: 3, prompt: 'new message', clientMessageId: id }]);
+    fail(new Error('ACK lost'));
+    await Promise.resolve();
+    const view = render('two');
+    expect(view.outbox).toEqual([]);
+    expect(view.items.at(-1)).toMatchObject({ id: `user:${id}`, content: 'new message' });
+    expect(view.busy).toBe(true);
   });
 });

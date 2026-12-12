@@ -178,3 +178,15 @@ it('links replies and reports to the workspace of the displayed session', () => 
   expect(html).toContain('href="/api/sessions/child/workspace/notes.md"');
   expect(html).toContain('href="/api/sessions/child/workspace/snake.html"');
 });
+
+it('shows an optimistic bubble without a status label and a retry icon only on failure', () => {
+  const html = renderToStaticMarkup(<MessageList items={[]} busy={false} loading assistantId={null} sessionId="test" images={[]}
+    outbox={[
+      { id: 'a', content: '网络慢', images: [], files: [], retry: false },
+      { id: 'b', content: '网络断开', images: [], files: [], retry: true },
+    ]} />);
+  expect(html).toContain('网络慢');
+  expect(html).toContain('网络断开');
+  expect(html.match(/aria-label="重试发送"/g)).toHaveLength(1);
+  expect(html).not.toMatch(/正在执行|发送中|未确认|加载会话/);
+});

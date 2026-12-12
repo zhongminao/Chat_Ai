@@ -1,5 +1,6 @@
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 from ..agentsessionstate import message_updates, transitions
@@ -124,4 +125,4 @@ class AgentRuntime:
     def prepare_input(self, prompt: str | UserInput) -> UserInput:
         value = normalize_input(prompt)
         identifiers = tuple(self.images.get(image)["id"] for image in value.images)
-        return UserInput(value.text, identifiers)
+        return replace(value, images=identifiers)

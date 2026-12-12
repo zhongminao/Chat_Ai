@@ -116,6 +116,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .execution-steps[open] > summary { color: #4e5969; }
 .execution-steps[open] > summary > svg:last-child { transform: rotate(180deg); }
 .execution-step-list { display: flex; flex-direction: column; gap: 2px; }
+.message-retry { display: inline-flex; margin-top: 4px; }
 .run-indicator { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
 .loading-dot { width: 6px; height: 6px; background: #a0a8b6; border-radius: 50%; animation: pulse 1.5s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .3; } }

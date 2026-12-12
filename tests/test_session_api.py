@@ -6,6 +6,7 @@ from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from fastapi import FastAPI
@@ -191,8 +192,17 @@ class SessionApiTests(unittest.TestCase):
                 try:
                     before = client.get('/api/sessions').json()['sessions'][0]
                     self.assertEqual(before['title'], '新会话')
-                    self.assertEqual(client.post(f'/api/sessions/{identifier}/messages', json={'content': '你好'}).status_code, 200)
+                    endpoint = f'/api/sessions/{identifier}/messages'
+                    body = {'client_message_id': str(uuid4()), 'content': '你好'}
+                    self.assertEqual(client.post(endpoint, json=body).status_code, 200)
                     self.assertTrue(entered.wait(5))
+                    retry = client.post(endpoint, json=body)
+                    self.assertEqual(retry.status_code, 200)
+                    starts = [event for event in runtime.session.events.read() if event['type'] == 'turn.started']
+                    self.assertEqual([event['clientMessageId'] for event in starts], [body['client_message_id']])
+                    self.assertEqual(retry.json()['started_seq'], starts[0]['seq'])
+                    self.assertEqual(client.post(endpoint, json={**body, 'content': 'changed'}).status_code, 409)
+                    self.assertEqual(client.post(endpoint, json={**body, 'client_message_id': str(uuid4())}).status_code, 409)
                     during = client.get('/api/sessions').json()['sessions'][0]
                     self.assertTrue(during['busy'])
                     self.assertEqual(during['title'], '你好')

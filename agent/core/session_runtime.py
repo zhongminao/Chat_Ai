@@ -2,14 +2,17 @@
 import queue
 import threading
 import uuid
+from sqlite3 import Row
 
 from .bus import EventBus
 from .cancellation import RunCancelled
 from .control import ExecutionControl
 from .steering import InputDelivery
 from .agent_factory import build_agent, build_state
-from ..agentsessionstate.input import normalize_input
+from ..agentsessionstate.input import UserInput, normalize_input
 from ..storage import reports
+from ..storage.files import FileStore
+from ..storage.web_messages import WebMessageReceipts, message_fingerprint
 from ..agentsessionstate.commands import SwitchModel
 from ..agentsessionstate.state import AgentState, StateUpdate
 from ..agentsessionstate import transitions
@@ -18,6 +21,10 @@ from ..tools.questions import QuestionGate
 
 
 class SessionBusy(ValueError):
+    pass
+
+
+class MessageIdConflict(ValueError):
     pass
 
 
@@ -50,6 +57,8 @@ class SessionRuntime:
         self._agent = None
         self.queue = queue.Queue()
         self.busy = False
+        self._web_receipts = WebMessageReceipts(registry.store.database, session_id)
+        self._active_web_message_id: str | None = None
         self.submitting = False
         self.closed = False
         self.worker = threading.Thread(target=self._worker, daemon=True, name=f"session-{session_id[:8]}")
@@ -88,6 +97,42 @@ class SessionRuntime:
         if self.parent_session_id:
             raise ValueError("Child sessions are read-only; delegate another task instead")
         self.start(self.agent.prepare_input(content))
+
+    def enqueue_web(self, identifier: str, content: str, images: list[str], files: list[str]) -> dict:
+        fingerprint = message_fingerprint(content, images, files)
+        with self.lock:
+            if receipt := self._web_receipts.find(identifier):
+                return self._web_ack(identifier, fingerprint, receipt)
+            if self.parent_session_id:
+                raise ValueError("Child sessions are read-only; delegate another task instead")
+            if self.closed or self.busy:
+                raise SessionBusy("This session is closed or already running")
+            content = FileStore(self.session.directory).format_message(content, files)
+            value = UserInput(content, tuple(images))
+            # Resolve without taking the agent/registry lock under the session lock.
+            identifiers = tuple(self.session.images.get(image)["id"] for image in value.images)
+            value = UserInput(content, identifiers, client_message_id=identifier)
+            if receipt := self._web_receipts.reserve(identifier, fingerprint):
+                return self._web_ack(identifier, fingerprint, receipt)
+            self.start(value)
+            self._active_web_message_id = identifier
+            return {"accepted": True, "client_message_id": identifier}
+
+    def _web_ack(self, identifier: str, fingerprint: str, receipt: Row) -> dict:
+        if receipt["fingerprint"] != fingerprint:
+            raise MessageIdConflict("This client_message_id was already used for a different message")
+        ack = {"accepted": True, "client_message_id": identifier}
+        started = receipt["started_seq"]
+        if started is None and identifier != self._active_web_message_id:
+            # See an unprojected start (e.g. interrupted between journal and
+            # SQLite writes) without projecting another active turn's deltas.
+            started = next((event["seq"] for event in self.session.events.read(receipt["event_seq"])
+                            if event["type"] == "turn.started" and event.get("clientMessageId") == identifier), None)
+            if started is None:
+                ack["interrupted"] = True
+        if started is not None:
+            ack["started_seq"] = started
+        return ack
 
     def send(self, content, message_id=None):
         """CLI sends immediately; Web calls this only after clicking Guide."""
@@ -183,5 +228,6 @@ class SessionRuntime:
                     with self.lock:
                         self.steering.close()
                         self.busy = False
+                        self._active_web_message_id = None
                         self.submitting = False
                     self.queue.task_done()

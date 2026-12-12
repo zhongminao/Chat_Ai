@@ -1,6 +1,8 @@
 """Per-session append-only JSONL journal; SQLite stores a repairable listing summary.
 
-The journal is authoritative. Migration/replacement of a journal is strictly offline.
+The journal is authoritative for events. SQLite owns message ID reservations,
+while the corresponding started_seq is projected here along with the summary.
+Migration/replacement of a journal is strictly offline.
 """
 import fcntl
 import json
@@ -142,6 +144,12 @@ class EventLog:
             event_type = record['type']
             if event_type == 'turn.started' and title is None:
                 title = ' '.join(record.get('prompt', '').split())[:40] or ('图片对话' if record.get('images') else '新会话')
+            if event_type == 'turn.started' and (identifier := record.get('clientMessageId')):
+                # Same repairable projection as event_seq; the durable JSONL
+                # record wins if the process exits before this transaction.
+                connection.execute('''UPDATE web_message_receipts SET started_seq=?
+                    WHERE session_id=? AND client_message_id=?''',
+                                   (record['seq'], session_id, identifier))
             if event_type == 'turn.completed':
                 # Report submission is followed by completion in the same turn.
                 status = 'submitted' if status == 'submitted' else 'idle'

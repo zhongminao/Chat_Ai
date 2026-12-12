@@ -7,12 +7,13 @@ import { QuestionCard } from './QuestionCard';
 import { ReportCard } from './ReportCard';
 import type { ImageAsset } from '../../api/types';
 import { MessageImages } from '../images/MessageImages';
+import type { OutboxEntry } from './messageOutbox';
 import type { DisclosureState } from './toolPresentation';
 
 const NEAR_BOTTOM_PX = 72;
 
-export function MessageList({ footer, items, busy, loading, assistantId, sessionId, images, waitingCallIds = [], hasMore = false, loadingMore = false, historyError = null, onLoadMore, revision = 0, canAnswer = true }: {
-  footer?: ReactNode; canAnswer?: boolean;
+export function MessageList({ footer, items, busy, loading, assistantId, sessionId, images, waitingCallIds = [], hasMore = false, loadingMore = false, historyError = null, onLoadMore, revision = 0, canAnswer = true, outbox = [], onRetry }: {
+  footer?: ReactNode; canAnswer?: boolean; outbox?: OutboxEntry[]; onRetry?: (id: string) => void;
   items: Item[]; busy: boolean; loading: boolean; assistantId: string | null;
   sessionId: string | null; images: ImageAsset[];
   waitingCallIds?: string[]; hasMore?: boolean; loadingMore?: boolean; historyError?: string | null;
@@ -52,9 +53,9 @@ export function MessageList({ footer, items, busy, loading, assistantId, session
     const element = viewport.current;
     if (element) { element.scrollTop = element.scrollHeight; follow.current = true; setAway(false); }
   };
-  useLayoutEffect(() => { if (follow.current && !anchor.current) bottom(); }, [items, busy]);
+  useLayoutEffect(() => { if (follow.current && !anchor.current) bottom(); }, [items, busy, outbox.length]);
 
-  const hasItems = items.length > 0;
+  const hasItems = items.length > 0 || outbox.length > 0;
   const compacting = items.some(item => item.kind === 'context' && item.status === 'running');
   const pendingGuidance = items.findIndex(item => item.kind === 'text' && item.guidance === 'queued');
   const progressIndex = pendingGuidance < 0 ? items.length : pendingGuidance;
@@ -140,7 +141,7 @@ export function MessageList({ footer, items, busy, loading, assistantId, session
           {historyError && <span role="alert">{historyError}</span>}
         </div>}
         {loading && !hasItems ? <div className="empty-state"><span className="loading-dot" />加载会话…</div>
-          : !items.length ? <div className="empty-state"><div className="welcome-mark"><Icon name="chat" size={26} /></div>
+          : !hasItems ? <div className="empty-state"><div className="welcome-mark"><Icon name="chat" size={26} /></div>
             <h1>开始一段对话</h1><p>发送消息，与 agent 一起处理任务。</p></div>
           : <div className="message-list">{items.map((item, index) => <Fragment key={item.id}>
             {index === progressIndex && progress}
@@ -157,6 +158,12 @@ export function MessageList({ footer, items, busy, loading, assistantId, session
               : renderExecutionAt(items, index)}
           </Fragment>)}
             {progressIndex === items.length && progress}
+            {outbox.map(message => <article key={`user:${message.id}`} className="message user" aria-label="你的消息">
+              {sessionId && message.images.length > 0 && <MessageImages ids={message.images} assets={images} sessionId={sessionId} />}
+              <div className="message-content">{message.content || (message.files.length ? '附件' : '')}</div>
+              {message.retry && <button type="button" className="icon-button message-retry" title="重试发送" aria-label="重试发送"
+                onClick={() => onRetry?.(message.id)}><Icon name="refresh" size={16} /></button>}
+            </article>)}
           </div>}
       </div>
       </div>

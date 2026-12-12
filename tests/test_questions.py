@@ -6,6 +6,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
@@ -307,10 +308,10 @@ class QuestionApiTests(unittest.TestCase):
                 with self.subTest(child=bool(rt.parent_session_id)):
                     path = f'/api/sessions/{rt.session.id}'
                     if rt.parent_session_id:
-                        self.assertEqual(client.post(path + '/messages', json={'content': 'no'}).status_code, 400)
+                        self.assertEqual(client.post(path + '/messages', json={'client_message_id': str(uuid4()), 'content': 'no'}).status_code, 400)
                         rt.start('ask then implement')
                     else:
-                        self.assertEqual(client.post(path + '/messages', json={'content': 'ask then implement'}).status_code, 200)
+                        self.assertEqual(client.post(path + '/messages', json={'client_message_id': str(uuid4()), 'content': 'ask then implement'}).status_code, 200)
                     wait_until(lambda: rt.questions.snapshot()['pending'])
                     pending = client.get(path + '/questions').json()['pending']
                     self.assertEqual(len(pending), 1)

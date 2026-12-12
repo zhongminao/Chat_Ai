@@ -21,7 +21,7 @@ describe('tab-local selection restoration without creating empty sessions', () =
     expect(api.createSession).not.toHaveBeenCalled();
   });
   it.each([null, 'deleted', 'empty'])('opens the local draft for saved selection %s', saved => {
-    vi.stubGlobal('sessionStorage', { getItem: () => saved });
+    vi.stubGlobal('sessionStorage', { getItem: (key: string) => key === 'chat-ai:selected-session' ? saved : null });
     expect(restoreSession([session('history'), session('empty', { empty: true })])).toBeNull();
     expect(api.sessions).not.toHaveBeenCalled();
     expect(api.createSession).not.toHaveBeenCalled();

@@ -18,7 +18,7 @@ class DeliverablePromptPolicyTests(unittest.TestCase):
                 prompt = build_state(config, metadata, [], workspace)['messages'][0]['content']
                 self.assertIn(str(workspace), prompt)
                 if metadata:
-                    for rule in ('resolved paths remain inside this workspace',
+                    for rule in ('files exist and resolve inside this workspace',
                                  'A directory is not a file link', 'outside paths are plain text',
                                  'only authorized, reviewed, shareable files',
                                  'do not link a dependent index.html alone'):

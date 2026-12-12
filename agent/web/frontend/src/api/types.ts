@@ -88,7 +88,7 @@ export interface QuestionAnswer { option_index: number | null; text: string }
 
 interface EventEnvelope { seq: number; runId?: string; time?: number }
 export type AgentEvent = EventEnvelope & (
-  | { type: 'turn.started'; prompt: string; images?: ImageAsset[]; currentTime?: string }
+  | { type: 'turn.started'; prompt: string; clientMessageId?: string; images?: ImageAsset[]; currentTime?: string }
   | { type: 'guidance.queued' | 'guidance.applied'; messageId: string; content: string; images?: ImageAsset[] }
   | { type: 'guidance.undelivered'; messageId: string }
   | { type: 'mailbox.notified'; messageIds: string[] }

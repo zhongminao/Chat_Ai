@@ -7,7 +7,8 @@ import { savedEffort } from '../models/reasoningPreference';
 import { errorMessage } from './useConversation';
 
 /** One tab-local draft; a failed first send reuses its already-created session. */
-export function useNewConversation(onSent: (id: string) => void, defaultModel: Model | null = null, groups: ModelGroup[] = []) {
+export function useNewConversation(onSent: (id: string) => void,
+  sendTo: (id: string, text: string, images: string[], files: string[]) => boolean, defaultModel: Model | null = null, groups: ModelGroup[] = []) {
   const session = useRef<string | null>(null);
   const pending = useRef(false);
   const [sending, setSending] = useState(false);
@@ -27,7 +28,7 @@ export function useNewConversation(onSent: (id: string) => void, defaultModel: M
       if (model) await api.switchModel(id, model.provider, model.name, ...(model.reasoning_effort ? [model.reasoning_effort] as const : []));
       await api.accessMode(id, accessMode);
       const attachments = await uploadNewConversationAttachments(id, imageIds, fileIds);
-      await api.send(id, text, attachments.images, attachments.files);
+      sendTo(id, text, attachments.images, attachments.files);
       clearTextDraftIfUnchanged(null, text);
       removeNewConversationImages(imageIds);
       removeNewConversationFiles(fileIds);

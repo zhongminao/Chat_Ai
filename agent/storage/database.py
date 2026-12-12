@@ -22,6 +22,13 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS sessions_parent ON sessions(parent_session_id);
 CREATE INDEX IF NOT EXISTS sessions_updated ON sessions(updated_at DESC);
+CREATE TABLE IF NOT EXISTS web_message_receipts (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    client_message_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    started_seq INTEGER,
+    PRIMARY KEY (session_id, client_message_id)
+);
 CREATE TABLE IF NOT EXISTS images (
     id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,

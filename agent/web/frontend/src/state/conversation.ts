@@ -42,7 +42,6 @@ export type Action =
   | { type: 'ready'; seq: number }
   | { type: 'disconnected' }
   | { type: 'events'; events: AgentEvent[] }
-  | { type: 'busy'; busy: boolean }
   | { type: 'model'; model: Model }
   | { type: 'image'; image: ImageAsset }
   | { type: 'error'; error: string | null };
@@ -61,7 +60,7 @@ function applyEvent(state: Conversation, event: AgentEvent): Conversation {
     case 'turn.started':
       next = { ...next, busy: true, assistantId: null, error: null,
         execution: { startIndex: state.items.length + 1, startedAt: event.time },
-        items: [...state.items, { id: `user:${event.seq}`, kind: 'text', role: 'user', content: event.prompt,
+        items: [...state.items, { id: `user:${event.clientMessageId ?? event.seq}`, kind: 'text', role: 'user', content: event.prompt,
           images: event.images?.map(image => image.id) }] };
       break;
     case 'guidance.queued':
@@ -168,7 +167,7 @@ function applyEvent(state: Conversation, event: AgentEvent): Conversation {
       next.items = interruptPending(state.items);
       next.busy = false; next.assistantId = null; next.execution = null;
       break;
-    case 'turn.completed': next.busy = false; next.assistantId = null; break;
+    case 'turn.completed': next.busy = false; next.assistantId = null; next.execution = null; break;
   }
   for (const image of eventImages(event)) {
     if (event.seq > (state.session?.seq ?? 0) || !next.images.some(entry => entry.id === image.id)) {
@@ -288,7 +287,6 @@ export function conversationReducer(state: Conversation, action: Action): Conver
       const next = incoming.reduce(applyEvent, state);
       return incoming.length ? { ...next, live: [...state.live, ...incoming] } : next;
     }
-    case 'busy': return { ...state, busy: action.busy };
     case 'model': return { ...state, model: action.model, contextUsage: null };
     case 'image': return { ...state, images: upsertImage(state.images, action.image) };
     case 'error': return { ...state, error: action.error };

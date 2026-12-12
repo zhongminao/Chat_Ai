@@ -40,7 +40,10 @@ export const api = {
   updateSession: (id: string, changes: { title?: string; pinned?: boolean; archived?: boolean }) => request<{ id: string; title?: string; pinned?: boolean; archived?: boolean; archivedAt?: number | null }>(
     sessionPath(id), { ...post(changes), method: 'PATCH' },
   ),
-  send: (id: string, content: string, images: string[] = [], files: string[] = []) => request<{ accepted: boolean }>(`${sessionPath(id)}/messages`, post({ content, images, files })),
+  send: (id: string, content: string, images: string[], files: string[], messageId: string) =>
+    request<{ accepted: boolean; started_seq?: number; interrupted?: true }>(`${sessionPath(id)}/messages`, {
+      ...post({ content, images, files, client_message_id: messageId }), signal: AbortSignal.timeout(15_000),
+    }),
   guide: (id: string, messageId: string, content: string, images: string[], files: string[] = []) => request<{ accepted: boolean }>(
     `${sessionPath(id)}/guidance`, post({ message_id: messageId, content, images, files })),
   uploadImage: (id: string, file: File) => {

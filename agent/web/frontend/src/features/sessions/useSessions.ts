@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import type { Model, ModelGroup, SessionSummary } from '../../api/types';
+import { hasSavedMessages } from '../conversation/messageOutbox';
 import { errorMessage } from '../conversation/useConversation';
 
 const selectionKey = 'chat-ai:selected-session';
@@ -8,7 +9,7 @@ const selectionKey = 'chat-ai:selected-session';
 export function restoreSession(sessions: SessionSummary[]): string | null {
   try {
     const saved = sessionStorage.getItem(selectionKey);
-    return saved && sessions.some(session => session.id === saved && !session.empty) ? saved : null;
+    return saved && sessions.some(session => session.id === saved && (!session.empty || hasSavedMessages(saved))) ? saved : null;
   } catch { return null; }
 }
 
@@ -106,6 +107,7 @@ export function useSessions() {
         select(null);
       }
       await refresh();
+      return true;
     } catch (error) { setError(errorMessage(error)); }
     finally { setDeleting(null); }
   }

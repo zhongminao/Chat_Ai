@@ -3,13 +3,14 @@ import { api } from '../../api/client';
 import type { ImageAsset, SessionSummary } from '../../api/types';
 import { SessionStream, type StreamTarget } from '../../api/events';
 import { conversationReducer, emptyConversation, type Conversation, type Action } from '../../state/conversation';
+import { MessageOutbox, newMessageId, type OutboxEntry } from './messageOutbox';
 import { useSessionReadState } from '../sessions/useSessionReadState';
 
 export const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 const terminal = new Set(['turn.completed', 'turn.cancelled', 'turn.failed']);
 const activityEvents = new Set([...terminal, 'message.delta', 'report.submitted']);
 
-type Pending = 'send' | 'guide' | 'stop' | 'model' | null;
+type Pending = 'guide' | 'stop' | 'model' | null;
 interface SessionView {
   view: Conversation;
   confirmed: number;
@@ -28,6 +29,7 @@ interface SessionView {
 export function useConversation(id: string | null, sessions: SessionSummary[], onSessionsChanged: () => void) {
   const [, render] = useReducer((version: number) => version + 1, 0);
   const views = useRef(new Map<string, SessionView>());
+  const outbox = useRef(new MessageOutbox()).current;
   const stream = useRef(new SessionStream());
   const changed = useRef(onSessionsChanged);
   changed.current = onSessionsChanged;
@@ -80,6 +82,7 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
             if (terminal.has(event.type) || event.type === 'turn.started' || event.type === 'agent.created') refresh = true;
           }
           apply(item, { type: 'events', events });
+          outbox.reconcile(key, events, item.view.seq);
           if (refresh) changed.current();
         },
       },
@@ -90,6 +93,7 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
       if (signal.aborted) return;
       item.view = conversationReducer(item.view, { type: 'history', page });
       if (item.view.seq !== page.snapshot_seq) throw new Error('会话历史不连续，请重新打开会话');
+      outbox.reconcile(key, page.events, item.view.seq);
       item.initialized = true; render();
     }).catch(error => {
       if (signal.aborted) return;
@@ -129,7 +133,7 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
       if (unread || (item?.activity ?? 0) > (readThrough[session.id] ?? activity)) keep.add(session.id);
       // A background session stays subscribed through its terminal event,
       // even if the last polled summary still shows the preceding turn.
-      if (session.busy || item?.view.busy || item?.pending === 'send' || (unread && activity > (item?.confirmed ?? 0))) {
+      if (session.busy || item?.view.busy || outbox.entries(session.id).some(message => !message.retry) || (unread && activity > (item?.confirmed ?? 0))) {
         wanted.add(session.id); keep.add(session.id);
       }
     }
@@ -163,6 +167,7 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
         throw new Error('历史分页边界不连续，请重试');
       }
       apply(entry, { type: 'history', page, older: true });
+      outbox.reconcile(id, page.events, entry.view.seq);
     } catch (error) {
       if (!signal.aborted) entry.historyError = errorMessage(error);
     } finally {
@@ -176,13 +181,11 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
     entry.pending = kind;
     if (kind === 'stop') entry.stopRequested = true;
     apply(entry, { type: 'error', error: null });
-    if (kind === 'send') { entry.stopRequested = false; apply(entry, { type: 'busy', busy: true }); }
     try {
       await operation(id);
       return current() && selected.current === id;
     } catch (error) {
       if (current()) {
-        if (kind === 'send') apply(entry, { type: 'busy', busy: false });
         if (kind === 'stop') entry.stopRequested = false;
         apply(entry, { type: 'error', error: errorMessage(error) });
       }
@@ -192,12 +195,55 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
     }
   }
 
+  async function postMessage(session: string, message: OutboxEntry) {
+    outbox.set(session, { ...message, retry: false }); render();
+    try {
+      const result = await api.send(session, message.content, message.images, message.files, message.id);
+      const current = outbox.entries(session).find(entry => entry.id === message.id);
+      if (current) {
+        const ack = { ...current, startedSeq: result.started_seq,
+          interrupted: result.interrupted, retry: Boolean(result.interrupted) };
+        outbox.set(session, ack);
+        const view = views.current.get(session);
+        outbox.reconcile(session, [], view?.view.seq ?? 0);
+        if (view?.failed && !ack.retry) retry(session);
+        if (!ack.retry) setTimeout(() => {
+          // Do not mark a subsequent attempt failed with an earlier timer.
+          if (outbox.entries(session).includes(ack)) { outbox.set(session, { ...ack, retry: true }); render(); }
+        }, 15_000);
+      }
+      changed.current();
+    } catch {
+      const current = outbox.entries(session).find(entry => entry.id === message.id);
+      if (current) outbox.set(session, { ...current, retry: true });
+    } finally { render(); }
+  }
+
+  function sendTo(session: string, content: string, images: string[], files: string[]) {
+    void postMessage(session, { id: newMessageId(), content, images, files, retry: false });
+    return true;
+  }
+
   return {
     ...displayed, ready, connected: Boolean(entry?.connected), connectionFailed: Boolean(entry?.failed), confirmed, readThrough,
     loadMore, loadingMore: entry?.loadingMore ?? false, historyError: entry?.historyError ?? null,
     retryHistory: () => { if (id) retry(id); },
     pending: entry?.pending ?? (displayed.busy && entry?.stopRequested ? 'stop' : null),
-    send: (content: string, images: string[] = [], files: string[] = []) => command('send', session => api.send(session, content, images, files)),
+    outbox: id ? outbox.entries(id) : [],
+    hasOutbox: (sessionId: string) => outbox.entries(sessionId).length > 0,
+    sendTo,
+    send: (content: string, images: string[], files: string[]) => Boolean(id && sendTo(id, content, images, files)),
+    retryMessage: (messageId: string) => {
+      const message = id && outbox.entries(id).find(entry => entry.id === messageId && entry.retry);
+      if (!id || !message) return;
+      if (!message.interrupted) { void postMessage(id, message); return; }
+      // A durable receipt with no live turn cannot start again. A deliberate
+      // retry after that server verdict is a new attempt, not a network retry.
+      const next = { ...message, id: newMessageId(), interrupted: false };
+      outbox.replace(id, messageId, next);
+      void postMessage(id, next);
+    },
+    clearOutbox: (session: string) => outbox.clear(session),
     guide: (messageId: string, text: string, images: string[], files: string[] = []) => command('guide', session => api.guide(session, messageId, text, images, files)),
     registerImage: (image: ImageAsset) => { if (entry) apply(entry, { type: 'image', image }); },
     stop: () => command('stop', session => api.stop(session)),

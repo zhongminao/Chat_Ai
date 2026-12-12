@@ -19,14 +19,15 @@ vi.mock('react', async original => ({
   },
 }));
 vi.mock('../../api/client', () => ({ api: {
-  createSession: vi.fn(), send: vi.fn(), switchModel: vi.fn(), accessMode: vi.fn(),
+  createSession: vi.fn(), switchModel: vi.fn(), accessMode: vi.fn(),
 } }));
 vi.mock('./newConversationAttachments', () => ({
   uploadNewConversationAttachments: vi.fn(), removeNewConversationFiles: vi.fn(), removeNewConversationImages: vi.fn(),
 }));
 
 const onSent = vi.fn();
-function render(defaultModel: Model | null = null) { hooks.index = 0; return useNewConversation(onSent, defaultModel); }
+const sendTo = vi.fn(() => true);
+function render(defaultModel: Model | null = null) { hooks.index = 0; return useNewConversation(onSent, sendTo, defaultModel); }
 beforeEach(() => {
   hooks.values = []; hooks.index = 0;
   vi.resetAllMocks();
@@ -38,7 +39,6 @@ beforeEach(() => {
   });
   writeTextDraft(null, 'draft');
   vi.mocked(api.createSession).mockResolvedValue({ id: 'real' });
-  vi.mocked(api.send).mockResolvedValue({ accepted: true });
   vi.mocked(uploadNewConversationAttachments).mockResolvedValue({ images: ['uploaded-image'], files: ['uploaded-file'] });
 });
 afterEach(() => { writeTextDraft(null, ''); vi.unstubAllGlobals(); });
@@ -48,7 +48,7 @@ describe('first send from a local conversation draft', () => {
     const model = { provider: 'gpt', name: 'sol', reasoning_effort: 'high' };
     vi.stubGlobal('localStorage', { getItem: () => 'low' });
     hooks.index = 0;
-    const draft = useNewConversation(onSent, model, [{ provider: 'gpt', displayName: 'GPT',
+    const draft = useNewConversation(onSent, sendTo, model, [{ provider: 'gpt', displayName: 'GPT',
       models: [{ id: 'sol', name: 'Sol', enabled: true, reasoning_efforts: ['low', 'high'] }] }]);
     expect(draft.model?.reasoning_effort).toBe('low');
     await draft.send('draft', [], []);
@@ -82,7 +82,7 @@ describe('first send from a local conversation draft', () => {
     expect(await render().send('draft', ['local-image'], ['local-file'])).toBe(true);
     expect(api.createSession).toHaveBeenCalledTimes(1);
     expect(uploadNewConversationAttachments).toHaveBeenCalledExactlyOnceWith('real', ['local-image'], ['local-file']);
-    expect(api.send).toHaveBeenCalledExactlyOnceWith('real', 'draft', ['uploaded-image'], ['uploaded-file']);
+    expect(sendTo).toHaveBeenCalledExactlyOnceWith('real', 'draft', ['uploaded-image'], ['uploaded-file']);
     expect(api.switchModel).not.toHaveBeenCalled();
     expect(api.accessMode).toHaveBeenCalledExactlyOnceWith('real', 'full_access');
     expect(readTextDraft(null)).toBe('');
@@ -102,9 +102,8 @@ describe('first send from a local conversation draft', () => {
     expect(vi.mocked(api.accessMode).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(uploadNewConversationAttachments).mock.invocationCallOrder[0]);
   });
 
-  it.each(['upload', 'send'])('preserves drafts on %s failure and reuses the created session', async stage => {
-    if (stage === 'upload') vi.mocked(uploadNewConversationAttachments).mockRejectedValueOnce(new Error('offline'));
-    else vi.mocked(api.send).mockRejectedValueOnce(new Error('offline'));
+  it('preserves drafts on upload failure and reuses the created session', async () => {
+    vi.mocked(uploadNewConversationAttachments).mockRejectedValueOnce(new Error('offline'));
     expect(await render().send('draft', ['local-image'], ['local-file'])).toBe(false);
     expect(render().error).toBe('offline');
     expect(readTextDraft(null)).toBe('draft');
@@ -126,18 +125,18 @@ describe('first send from a local conversation draft', () => {
   });
 
   it('blocks concurrent sends and preserves text edited during an outstanding send', async () => {
-    let finish!: (value: { accepted: boolean }) => void;
-    vi.mocked(api.send).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    let finish!: (value: { images: string[]; files: string[] }) => void;
+    vi.mocked(uploadNewConversationAttachments).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     const first = render().send('draft', [], []);
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
     expect(render().sending).toBe(true);
     expect(await render().send('duplicate', [], [])).toBe(false);
     writeTextDraft(null, 'next draft');
-    finish({ accepted: true });
+    finish({ images: [], files: [] });
     expect(await first).toBe(true);
     expect(readTextDraft(null)).toBe('next draft');
     expect(api.createSession).toHaveBeenCalledTimes(1);
-    expect(api.send).toHaveBeenCalledTimes(1);
+    expect(sendTo).toHaveBeenCalledTimes(1);
     await render().send('next draft', [], []);
     expect(api.createSession).toHaveBeenCalledTimes(2);
   });

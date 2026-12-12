@@ -16,7 +16,7 @@ export function App() {
   const sessions = useSessions();
   const approvals = useApprovals(sessions.selected);
   const conversation = useConversation(sessions.selected, sessions.sessions, () => { void sessions.refresh(); });
-  const newConversation = useNewConversation(id => { sessions.select(id); void sessions.refresh(); }, sessions.defaultModel, sessions.models);
+  const newConversation = useNewConversation(id => { sessions.select(id); void sessions.refresh(); }, conversation.sendTo, sessions.defaultModel, sessions.models);
   const isDraft = sessions.selected === null;
   const draftSending = isDraft && newConversation.sending;
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -33,17 +33,18 @@ export function App() {
   useTabTitle({
     selected: sessions.selected, title: current?.title, loading: sessions.loading,
     connected: conversation.connected, ready: conversation.ready, busy: conversation.busy,
-    sending: isDraft ? draftSending : conversation.pending === 'send', waitingApproval: waitingCallIds.length > 0, waitingQuestion,
+    sending: draftSending, waitingApproval: waitingCallIds.length > 0, waitingQuestion,
     error, history: conversation.history, live: conversation.live,
   });
 
   return <div className={`app-layout${sidebarCollapsed ? ' sidebar-collapsed' : ''}`}>
-    <SessionSidebar sessions={sessions.sessions} selected={sessions.selected} loading={sessions.loading}
+    <SessionSidebar sessions={sessions.sessions.map(session => session.empty && conversation.hasOutbox(session.id)
+      ? { ...session, empty: false } : session)} selected={sessions.selected} loading={sessions.loading}
       deleting={sessions.deleting} busy={conversation.busy} open={sidebarOpen}
       updating={sessions.updating} onUpdate={sessions.update} readThrough={conversation.readThrough} syncedThrough={conversation.confirmed}
       activeBusy={conversation.ready ? conversation.busy : undefined}
       onClose={closeSidebar} onSelect={id => { sessions.select(id); setSidebarOpen(false); }}
-      onCreate={() => { sessions.select(null); setSidebarOpen(false); }} onDelete={id => { void sessions.remove(id); }} />
+      onCreate={() => { sessions.select(null); setSidebarOpen(false); }} onDelete={id => { void sessions.remove(id).then(removed => { if (removed) conversation.clearOutbox(id); }); }} />
     <main className={`workspace${hasChildAgents ? "" : " no-agent-header"}`}>
       <div className="workspace-top">
         {hasChildAgents ? <header className="workspace-header">
@@ -62,7 +63,8 @@ export function App() {
           {sessions.error && sessions.selected && <button className="icon-button" aria-label="关闭错误提示" onClick={sessions.clearError}><Icon name="close" size={16} /></button>}
         </div>}
       </div>
-      <MessageList key={`messages:${sessions.selected ?? 'empty'}`} items={conversation.items} busy={conversation.busy} assistantId={conversation.assistantId}
+      <MessageList key={`messages:${sessions.selected ?? 'empty'}`} items={conversation.items} outbox={conversation.outbox} onRetry={conversation.retryMessage}
+        busy={conversation.busy && (conversation.execution !== null || conversation.outbox.length === 0)} assistantId={conversation.assistantId}
         waitingCallIds={waitingCallIds} hasMore={conversation.hasMore} loadingMore={conversation.loadingMore}
         historyError={conversation.historyError} onLoadMore={() => { void conversation.loadMore(); }} revision={conversation.revision}
         sessionId={sessions.selected} images={conversation.images} canAnswer={conversation.ready && conversation.connected}

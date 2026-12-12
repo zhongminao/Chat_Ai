@@ -3,20 +3,25 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from uuid import uuid4
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from agent.web.files import file_router
+from agent.agentsessionstate.input import UserInput
+from agent.storage.files import FileStore
 from agent.storage.session import SessionStore
 from agent.web import app as web
 
 
 class FakeRuntime:
-    def __init__(self):
+    def __init__(self, directory):
+        self.directory = directory
         self.messages = []
         self.guidance = []
 
-    def enqueue(self, value):
-        self.messages.append(value)
+    def enqueue_web(self, identifier, content, images, files):
+        self.messages.append(UserInput(FileStore(self.directory).format_message(content, files), tuple(images)))
+        return {"accepted": True, "client_message_id": identifier}
 
     def send(self, value, message_id):
         self.guidance.append((value, message_id))
@@ -28,9 +33,9 @@ class UploadApiBase(unittest.TestCase):
         self.store = SessionStore(Path(self.temp.name))
         self.session = self.store.create()
         self.other = self.store.create()
-        self.runtime = FakeRuntime()
+        self.runtime = FakeRuntime(self.session.directory)
         self.store_patch = patch.object(web, 'directory_for', self.store.path)
-        self.runtime_patch = patch.object(web, 'runtime', return_value=self.runtime)
+        self.runtime_patch = patch.object(web, 'runtime', side_effect=lambda identifier: self.runtime if identifier == self.session.id else FakeRuntime(self.store.path(identifier)))
         self.store_patch.start()
         self.runtime_patch.start()
         app = FastAPI()
@@ -48,6 +53,9 @@ class UploadApiBase(unittest.TestCase):
         self.store.database.close()
         self.temp.cleanup()
 
+    def send_message(self, url, json):
+        return self.client.post(url, json={'client_message_id': str(uuid4()), **json})
+
     def upload(self, name='报告.pdf', data=b'%PDF-1.4'):
         return self.client.post(f'/api/sessions/{self.session.id}/files',
                                 files={'file': (name, data, 'application/octet-stream')})
@@ -64,14 +72,14 @@ class FileUploadApiTests(UploadApiBase):
         self.assertEqual(file['path'], str((self.session.directory / 'attachments' / f"{file['id']}.pdf").resolve()))
         self.assertEqual(Path(file['path']).read_bytes(), b'%PDF-1.4')
         url = f'/api/sessions/{self.session.id}/messages'
-        self.assertEqual(self.client.post(url, json={'content': '请总结这个文件', 'files': [file['id']],
+        self.assertEqual(self.send_message(url, json={'content': '请总结这个文件', 'files': [file['id']],
                                                 'images': ['img1']}).status_code, 200)
         self.assertEqual(self.runtime.messages[-1].text, f"附件：报告.pdf，路径：{file['path']}\n\n请总结这个文件")
         self.assertEqual(self.runtime.messages[-1].images, ('img1',))
-        self.assertEqual(self.client.post(url, json={'content': '  原文  ', 'images': ['img1']}).status_code, 200)
+        self.assertEqual(self.send_message(url, json={'content': '  原文  ', 'images': ['img1']}).status_code, 200)
         self.assertEqual(self.runtime.messages[-1].text, '  原文  ')
         self.assertEqual(self.runtime.messages[-1].images, ('img1',))
-        self.assertEqual(self.client.post(url, json={'images': ['img1']}).status_code, 200)
+        self.assertEqual(self.send_message(url, json={'images': ['img1']}).status_code, 200)
         self.assertEqual(self.runtime.messages[-1].text, '')
         self.assertEqual(self.runtime.messages[-1].images, ('img1',))
         self.assertEqual(self.client.post(f'/api/sessions/{self.session.id}/guidance',
@@ -84,12 +92,12 @@ class FileUploadApiTests(UploadApiBase):
     def test_multiple_files_cross_session_and_bad_references(self):
         a, b = self.upload().json()['file'], self.upload('note.txt', b'notes').json()['file']
         url = f'/api/sessions/{self.session.id}/messages'
-        self.assertEqual(self.client.post(url, json={'files': [a['id'], b['id']], 'content': '比较'}).status_code, 200)
+        self.assertEqual(self.send_message(url, json={'files': [a['id'], b['id']], 'content': '比较'}).status_code, 200)
         self.assertEqual(self.runtime.messages[-1].text,
                          f"附件：报告.pdf，路径：{a['path']}\n附件：note.txt，路径：{b['path']}\n\n比较")
         for files in ([a['id'], a['id']], ['/etc/passwd'], ['x' * 32]):
-            self.assertIn(self.client.post(url, json={'files': files, 'content': 'test'}).status_code, (400, 404))
-        self.assertEqual(self.client.post(f'/api/sessions/{self.other.id}/messages',
+            self.assertIn(self.send_message(url, json={'files': files, 'content': 'test'}).status_code, (400, 404))
+        self.assertEqual(self.send_message(f'/api/sessions/{self.other.id}/messages',
                                           json={'files': [a['id']], 'content': 'test'}).status_code, 404)
         self.assertEqual(self.client.post(f'/api/sessions/{self.other.id}/guidance',
                                           json={'files': [a['id']], 'message_id': 'g'}).status_code, 404)
@@ -115,7 +123,7 @@ class FileUploadApiTests(UploadApiBase):
         self.assertEqual(file['size'], size)
         self.assertEqual(Path(file['path']).stat().st_size, size)
         url = f'/api/sessions/{self.session.id}/messages'
-        self.assertEqual(self.client.post(url, json={'files': [file['id']]}).status_code, 200)
+        self.assertEqual(self.send_message(url, json={'files': [file['id']]}).status_code, 200)
         self.assertIn(file['path'], self.runtime.messages[-1].text)
 
     def test_missing_or_modified_attachment_is_not_sent(self):
@@ -123,10 +131,10 @@ class FileUploadApiTests(UploadApiBase):
         url = f'/api/sessions/{self.session.id}/messages'
         path = Path(file['path'])
         path.write_bytes(b'bad')
-        self.assertEqual(self.client.post(url, json={'files': [file['id']]}).status_code, 404)
+        self.assertEqual(self.send_message(url, json={'files': [file['id']]}).status_code, 404)
         path.unlink()
         path.symlink_to('/etc/hosts')
-        self.assertEqual(self.client.post(url, json={'files': [file['id']]}).status_code, 404)
+        self.assertEqual(self.send_message(url, json={'files': [file['id']]}).status_code, 404)
         self.assertFalse(self.runtime.messages)
 
 
@@ -150,10 +158,10 @@ class FolderUploadApiTests(UploadApiBase):
         self.assertEqual((Path(folder['path']) / 'src/main.py').read_bytes(), b'print(1)')
         self.assertEqual((Path(folder['path']) / 'docs/readme.md').read_bytes(), b'hello')
         url = f'/api/sessions/{self.session.id}/messages'
-        self.assertEqual(self.client.post(url, json={'files': [folder['id']], 'content': 'inspect'}).status_code, 200)
+        self.assertEqual(self.send_message(url, json={'files': [folder['id']], 'content': 'inspect'}).status_code, 200)
         self.assertEqual(self.runtime.messages[-1].text,
                          f"文件夹附件：project，目录路径：{folder['path']}\n\ninspect")
-        self.assertEqual(self.client.post(f'/api/sessions/{self.other.id}/messages',
+        self.assertEqual(self.send_message(f'/api/sessions/{self.other.id}/messages',
                                           json={'files': [folder['id']]}).status_code, 404)
         self.assertEqual(self.folder(session_id='invalid').status_code, 404)
 
@@ -194,7 +202,7 @@ class FolderUploadApiTests(UploadApiBase):
         child = Path(folder['path']) / 'docs/readme.md'
         child.unlink()
         child.symlink_to('/etc/hosts')
-        self.assertEqual(self.client.post(url, json={'files': [folder['id']]}).status_code, 404)
+        self.assertEqual(self.send_message(url, json={'files': [folder['id']]}).status_code, 404)
         self.assertFalse(self.runtime.messages)
 
 

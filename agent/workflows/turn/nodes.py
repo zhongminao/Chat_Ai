@@ -53,8 +53,9 @@ def prepare_turn(state: TurnState, runtime: Runtime[TurnContext]) -> None:
     _deliver_inputs(agent, context)
     agent.apply(message_updates.receive_user(agent.state, value.text, value.images,
                                             current_time=current_time))
+    receipt = {"clientMessageId": value.client_message_id} if value.client_message_id is not None else {}
     agent.log.append("turn.started", runId=run_id, prompt=value.text, images=assets,
-                    currentTime=current_time)
+                    currentTime=current_time, **receipt)
 
 
 @contextmanager
