@@ -30,6 +30,20 @@ class WorkspaceFileTests(unittest.TestCase):
     def url(self, name=""):
         return quote(str(self.workspace / name), safe="/")
 
+    def test_session_route_serves_nested_files_without_replacing_legacy_links(self):
+        (self.workspace / "sub").mkdir()
+        name = "sub/蛇 #?.html"
+        (self.workspace / name).write_text("<script>alert(1)</script>", encoding="utf-8")
+        url = f"/api/sessions/{self.session.id}/workspace/" + quote(name)
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, self.client.get(self.url(name)).content)
+        self.assertTrue(response.headers["content-disposition"].startswith("attachment;"))
+        self.assertEqual(self.client.head(url).content, b"")
+        (self.workspace / "escape.html").symlink_to(self.session.events.path)
+        self.assertEqual(self.client.get(f"/api/sessions/{self.session.id}/workspace/escape.html").status_code, 404)
+        self.assertEqual(self.client.get("/api/sessions/unknown/workspace/sub/anything").status_code, 404)
+
     def test_markdown_opens_as_utf8_plain_text_and_supports_head(self):
         name = "交接 #1?.md"
         text = "# 交接文档\n\n**原始 Markdown**\n"

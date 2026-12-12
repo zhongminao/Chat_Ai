@@ -22,8 +22,8 @@ class AkshareSkillTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="skill relocation with spaces ")
         self.addCleanup(self.temp.cleanup)
-        original = Path(__file__).resolve().parents[1] / "skills/akshare"
-        self.skill = Path(self.temp.name) / "another project/skills/akshare"
+        original = Path(__file__).resolve().parents[1] / "skills/services/akshare"
+        self.skill = Path(self.temp.name) / "another project/skills/services/akshare"
         shutil.copytree(original, self.skill, ignore=shutil.ignore_patterns("__pycache__"))
         self.script = self.skill / "scripts/service.py"
         self.addCleanup(lambda: self.manage("stop"))

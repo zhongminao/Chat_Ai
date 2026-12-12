@@ -168,3 +168,13 @@ it.each([false, true])('groups tools around a historical reasoning event (report
   expect(html.match(/class="tool-card"/g)).toHaveLength(2);
   if (!inReport) expect(html).toContain('正在执行…');
 });
+
+
+it('links replies and reports to the workspace of the displayed session', () => {
+  const html = renderToStaticMarkup(<MessageList items={[
+    { id: 'text:1', kind: 'text', role: 'assistant', content: '[notes](./notes.md)' },
+    { id: 'report:2', kind: 'report', content: '[game](./snake.html)', process: [], durationSeconds: 1 },
+  ]} busy={false} loading={false} assistantId={null} sessionId="child" images={[]} />);
+  expect(html).toContain('href="/api/sessions/child/workspace/notes.md"');
+  expect(html).toContain('href="/api/sessions/child/workspace/snake.html"');
+});

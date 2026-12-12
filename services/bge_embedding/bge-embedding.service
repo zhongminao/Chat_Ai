@@ -1,5 +1,5 @@
 [Unit]
-Description=Local CPU BGE-M3 embedding service
+Description=Local CPU BGE-M3 embedding service for Skill queries
 
 [Service]
 WorkingDirectory=%h/mydisk/tools/chat_ai_langgraph/services/bge_embedding

@@ -155,7 +155,11 @@ def markdown_chunks(root):
                         heading, first, len(lines), buffer.strip(), str(display_name))
 
 
-def build(root, output, url):
+def build(root, output, url, *, batch_size=4):
+    if batch_size < 1:
+        raise ValueError("batch_size 必须大于 0")
+    # Replace the underlying database while preserving a shared index symlink.
+    output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     fd = NamedTemporaryFile(prefix=".skill-index-", suffix=".sqlite3", dir=output.parent, delete=False)
     temporary = Path(fd.name)
@@ -175,7 +179,7 @@ def build(root, output, url):
             chunks = iter(markdown_chunks(root.resolve()))
             count = 0
             paths = set()
-            while batch := list(islice(chunks, 4)):
+            while batch := list(islice(chunks, batch_size)):
                 texts = {
                     hashlib.sha256(text.encode()).hexdigest(): text
                     for row in batch
@@ -215,10 +219,13 @@ def main():
     parser.add_argument("--skills", type=Path, default=PROJECT_ROOT / "skills")
     parser.add_argument("--index", type=Path)
     parser.add_argument("--embed-url")
+    parser.add_argument("--batch-size", type=int, default=4,
+                        help="每次 embedding 请求的片段数，须与服务端上限匹配")
     args = parser.parse_args()
     config = load()
     output = args.index or config.storage_dir / INDEX_NAME
-    documents, count = build(args.skills, output, args.embed_url or config.skill_search["embed_url"])
+    documents, count = build(args.skills, output, args.embed_url or config.skill_search["embed_url"],
+                             batch_size=args.batch_size)
     print(f"{output}: {documents} Markdown files, {count} chunks")
 
 

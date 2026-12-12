@@ -108,7 +108,7 @@ export function MessageList({ footer, items, busy, loading, assistantId, session
     if (item.kind === 'text') return <article key={item.id} className={`message ${item.role}`}
       aria-label={item.role === 'user' ? '你的消息' : '助手回复'}>
       {sessionId && item.images?.length ? <MessageImages ids={item.images} assets={images} sessionId={sessionId} /> : null}
-      {item.content && <MessageContent content={item.content} role={item.role} streaming={busy && !loading && item.id === assistantId} />}
+      {item.content && <MessageContent content={item.content} role={item.role} sessionId={sessionId} streaming={busy && !loading && item.id === assistantId} />}
     </article>;
     if (index > 0 && source[index - 1].kind === 'tool') return null;
     const tools: ToolItem[] = [];
@@ -145,7 +145,7 @@ export function MessageList({ footer, items, busy, loading, assistantId, session
           : <div className="message-list">{items.map((item, index) => <Fragment key={item.id}>
             {index === progressIndex && progress}
             {item.kind === 'report'
-            ? <ReportCard key={item.id} item={item} disclosures={disclosures}>
+            ? <ReportCard key={item.id} item={item} sessionId={sessionId} disclosures={disclosures}>
               {item.process.map((_, index) => renderExecutionAt(item.process, index))}
             </ReportCard>
             : item.kind === 'context'

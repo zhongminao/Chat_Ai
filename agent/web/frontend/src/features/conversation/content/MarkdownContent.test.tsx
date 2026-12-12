@@ -13,3 +13,27 @@ describe('report image references', () => {
     expect(html).not.toContain('/private/local.png');
   });
 });
+
+
+describe('workspace links', () => {
+  it('resolves ./ links and encodes each file path segment', () => {
+    const html = renderToStaticMarkup(<MarkdownContent sessionId="child" content={
+      '[下载](./snake.html) [报告](./docs/交接%20%231%3F.md) [百分号](./100%25.txt)'
+    } />);
+    expect(html).toContain('href="/api/sessions/child/workspace/snake.html"');
+    expect(html).toContain('href="/api/sessions/child/workspace/docs/%E4%BA%A4%E6%8E%A5%20%231%3F.md"');
+    expect(html).toContain('href="/api/sessions/child/workspace/100%25.txt"');
+  });
+
+  it('does not change absolute URLs and disables invalid workspace links', () => {
+    const html = renderToStaticMarkup(<MarkdownContent sessionId="main" content={
+      '[legacy](/home/test/workspace/snake.html) [web](https://example.com) [jump](#heading) '
+      + '[parent](./../x) [encoded](./%2e%2e/x) [slash](./x%2Fy) [backslash](./x%5Cy) [empty](./)'
+    } />);
+    expect(html).toContain('href="/home/test/workspace/snake.html"');
+    expect(html).toContain('href="https://example.com"');
+    expect(html).toContain('href="#heading"');
+    expect(html.match(/href=/g)).toHaveLength(3);
+    expect(renderToStaticMarkup(<MarkdownContent content="[file](./test.txt)" />)).not.toContain('href=');
+  });
+});

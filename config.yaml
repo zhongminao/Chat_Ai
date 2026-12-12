@@ -45,7 +45,6 @@ mcp:
     search:
       rerank_url: http://127.0.0.1:8779/rerank
       context_chars: 500  # 每个命中前后的原文字符数，仅控制本地展示，不传给 MCP。
-  # AKShare 由 skills/akshare 按需启动；MCP 地址使用启动脚本返回值，不在此配置。
 
 
 # 主、子 Agent 完整提示词文件；{workspace} 在装配时替换为工作区绝对路径。

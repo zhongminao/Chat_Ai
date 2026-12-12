@@ -1,0 +1,10 @@
+[Unit]
+Description=On-demand CUDA BGE-M3 embedding service for Skill indexing
+
+[Service]
+WorkingDirectory=%h/mydisk/tools/chat_ai_langgraph/services/bge_embedding
+Environment=HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1
+Environment=CUDA_VISIBLE_DEVICES=0 BGE_EMBED_DEVICE=cuda:0 BGE_EMBED_BATCH_SIZE=32 BGE_EMBED_MIN_FREE_MIB=6144
+ExecCondition=/bin/bash %h/mydisk/tools/chat_ai_langgraph/services/bge_embedding/check_vram.sh
+ExecStart=%h/mydisk/miniconda3/envs/py313/bin/python -m uvicorn server:app --host 127.0.0.1 --port 18778
+RuntimeMaxSec=30min

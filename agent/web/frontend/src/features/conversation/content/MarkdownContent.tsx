@@ -7,7 +7,20 @@ import { isMathBlockClosed, remarkBlockMath } from './mathBlocks';
 import './content.css';
 
 const SourceContext = createContext('');
+const SessionContext = createContext<string | null>(null);
 const plugins = [remarkGfm, remarkBlockMath];
+
+function workspaceHref(href: string | undefined, sessionId: string | null) {
+  if (!href?.startsWith('./')) return href;
+  if (!sessionId) return undefined;
+  try {
+    const segments = href.slice(2).split('/').map(decodeURIComponent);
+    if (segments.some(part => !part || part === '.' || part === '..' || /[/\\\x00-\x1f\x7f]/.test(part))) return undefined;
+    return `/api/sessions/${encodeURIComponent(sessionId)}/workspace/${segments.map(encodeURIComponent).join('/')}`;
+  } catch {
+    return undefined;
+  }
+}
 
 const components: Components = {
   pre({ node, children, ...props }) {
@@ -34,16 +47,17 @@ const components: Components = {
       <table {...props}>{children}</table>
     </div>;
   },
-  a({ node: _node, children, ...props }) {
-    return <a {...props} target="_blank" rel="noopener noreferrer">{children}</a>;
+  a({ node: _node, children, href, ...props }) {
+    const url = workspaceHref(href, useContext(SessionContext));
+    return <a {...props} href={url} target="_blank" rel="noopener noreferrer">{children}</a>;
   },
   img({ node: _node, ...props }) {
     return <img {...props} loading="lazy" decoding="async" />;
   },
 };
 
-export function MarkdownContent({ content }: { content: string }) {
-  return <SourceContext.Provider value={content}><div className="markdown-content">
+export function MarkdownContent({ content, sessionId = null }: { content: string; sessionId?: string | null }) {
+  return <SessionContext.Provider value={sessionId}><SourceContext.Provider value={content}><div className="markdown-content">
     <Markdown skipHtml remarkPlugins={plugins} components={components}>{content}</Markdown>
-  </div></SourceContext.Provider>;
+  </div></SourceContext.Provider></SessionContext.Provider>;
 }

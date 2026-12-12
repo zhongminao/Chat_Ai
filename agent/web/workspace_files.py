@@ -8,9 +8,11 @@ from ..storage.session import SessionStore
 
 
 def workspace_file_router(store: SessionStore) -> APIRouter:
-    router = APIRouter(prefix=store.root.as_posix())
+    router = APIRouter()
+    route = "/{session_id}/workspace/{file_path:path}"
 
-    @router.api_route("/{session_id}/workspace/{file_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+    @router.api_route(store.root.as_posix() + route, methods=["GET", "HEAD"], include_in_schema=False)
+    @router.api_route("/api/sessions" + route, methods=["GET", "HEAD"], include_in_schema=False)
     def content(session_id: str, file_path: str):
         try:
             root = store.path(session_id) / "workspace"

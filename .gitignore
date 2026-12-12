@@ -34,7 +34,7 @@ htmlcov/
 /local/
 /supper_agent
 # Skills are managed locally, not versioned in this worktree.
-/skills/
 /skills_back/
 # Host-specific desktop automation test.
 /tests/test_desktop_locator.py
+/skills
