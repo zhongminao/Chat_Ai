@@ -23,8 +23,10 @@ class FakeRuntime:
         self.messages.append(UserInput(FileStore(self.directory).format_message(content, files), tuple(images)))
         return {"accepted": True, "client_message_id": identifier}
 
-    def send(self, value, message_id):
-        self.guidance.append((value, message_id))
+    def guide_web(self, message_id, run_id, content, images, files):
+        value = UserInput(FileStore(self.directory).format_message(content, files), tuple(images))
+        self.guidance.append((value, message_id, run_id))
+        return {"accepted": True, "queued_seq": 42}
 
 
 class UploadApiBase(unittest.TestCase):
@@ -84,10 +86,10 @@ class FileUploadApiTests(UploadApiBase):
         self.assertEqual(self.runtime.messages[-1].images, ('img1',))
         self.assertEqual(self.client.post(f'/api/sessions/{self.session.id}/guidance',
                                           json={'content': '细读', 'files': [file['id']], 'images': ['img1'],
-                                                'message_id': 'guidance1'}).status_code, 200)
+                                                'message_id': 'guidance1', 'run_id': 'example-run'}).status_code, 200)
         self.assertEqual(self.runtime.guidance[-1][0].text, f"附件：报告.pdf，路径：{file['path']}\n\n细读")
         self.assertEqual(self.runtime.guidance[-1][0].images, ('img1',))
-        self.assertEqual(self.runtime.guidance[-1][1], 'guidance1')
+        self.assertEqual(self.runtime.guidance[-1][1:], ('guidance1', 'example-run'))
 
     def test_multiple_files_cross_session_and_bad_references(self):
         a, b = self.upload().json()['file'], self.upload('note.txt', b'notes').json()['file']
@@ -100,7 +102,7 @@ class FileUploadApiTests(UploadApiBase):
         self.assertEqual(self.send_message(f'/api/sessions/{self.other.id}/messages',
                                           json={'files': [a['id']], 'content': 'test'}).status_code, 404)
         self.assertEqual(self.client.post(f'/api/sessions/{self.other.id}/guidance',
-                                          json={'files': [a['id']], 'message_id': 'g'}).status_code, 404)
+                                          json={'files': [a['id']], 'message_id': 'g', 'run_id': 'example-run'}).status_code, 404)
         self.assertEqual(len(self.runtime.messages), 1)
         self.assertFalse(self.runtime.guidance)
 

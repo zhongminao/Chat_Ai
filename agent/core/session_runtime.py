@@ -134,8 +134,57 @@ class SessionRuntime:
             ack["started_seq"] = started
         return ack
 
+    def _accepting_run(self) -> str | None:
+        if (self.busy and not self.closed and not self.submitting and not self.control.stopped
+                and self.steering.accepting):
+            return self.steering.run_id
+        return None
+
+    def guide_web(self, identifier: str, run_id: str, content: str, images: list[str], files: list[str]) -> dict:
+        fingerprint = message_fingerprint(content, images, files)
+        with self.lock:
+            if (sequence := self.steering.web_receipt(identifier, run_id, fingerprint)) is not None:
+                return {'accepted': True, 'queued_seq': sequence}
+            if self.parent_session_id or run_id != self._accepting_run():
+                raise SessionBusy('当前轮次不再接受引导，请刷新后重试或发送新消息')
+            formatted, attachments = FileStore(self.session.directory).prepare_message(content, files)
+            draft = {'content': content, 'files': attachments}
+            assets = [self.session.images.get(image) for image in images]
+            value = UserInput(formatted, tuple(asset['id'] for asset in assets))
+            sequence = self.steering.add(identifier, value, assets, run_id=run_id, fingerprint=fingerprint, draft=draft)
+        self._wake_watch()
+        return {'accepted': True, 'queued_seq': sequence}
+
+    def withdraw_guidance(self, identifier: str) -> dict:
+        self.steering.withdraw(identifier)
+        return {'withdrawn': True}
+
+    def urge_guidance(self, identifier: str) -> dict:
+        with self.lock:
+            run_id = None if self.parent_session_id else self._accepting_run()
+            result = self.steering.mark_urgent(identifier, active_run_id=run_id)
+            if result == 'already_applied':
+                return {'accepted': True, 'already_applied': True}
+            if result == 'accepted':
+                return {'accepted': True}
+            # Admission and setting the step's cancellation flag are atomic with
+            # tool admission, model completion, input delivery and halt. Callbacks
+            # run outside this lock: some acquire the watch condition.
+            action, token = self.control.interrupt_target(None)
+            notify = token.request_cancel() if token else None
+        if notify:
+            notify()
+        if action == 'wake_watch':
+            self._wake_watch()
+        return {'accepted': True}
+
+    def _wake_watch(self):
+        # watch() evaluates its pending predicate with its condition held.
+        if monitor := self.registry.monitors.get(self.session.id):
+            monitor._wake()
+
     def send(self, content, message_id=None):
-        """CLI sends immediately; Web calls this only after clicking Guide."""
+        """CLI sends immediately when idle, or queues guidance while running."""
         if self.parent_session_id:
             raise ValueError('子会话只供查看')
         value = self.agent.prepare_input(content)
@@ -150,16 +199,14 @@ class SessionRuntime:
                     raise SessionBusy('正在停止或结束，请稍后重试')
                 assets = [self.agent.images.get(image) for image in value.images]
                 self.steering.add(message_id or uuid.uuid4().hex, value, assets)
-                monitor = self.registry.monitors.get(self.session.id)
+                wake = True
             else:
                 self.start(value)
                 if message_id:
                     self.steering.received[message_id] = value
-                monitor = None
-        # Never acquire the monitor condition while holding the steering lock:
-        # watch checks the pending predicate under the opposite lock order.
-        if monitor:
-            monitor._wake()
+                wake = False
+        if wake:
+            self._wake_watch()
 
     def start(self, content):
         task_input = normalize_input(content).text if self.parent_session_id else None
@@ -168,6 +215,7 @@ class SessionRuntime:
                 raise SessionBusy("This session is closed or already running")
             self.control.clear_stop()
             self.submitting = False
+            self.steering.run_id = None
             self.steering.begin()
             self.busy = True
             self.task_input = task_input
@@ -179,9 +227,10 @@ class SessionRuntime:
                 return False
             token = self.control.mark_stopped()
             self.steering.close()
+            notify = token.request_cancel() if token else None
         # Cancellation callbacks may wake a monitor whose predicate uses this lock.
-        if token:
-            token.cancel()
+        if notify:
+            notify()
         return True
 
     def submitted(self, content: str, run_id: str) -> str:
@@ -190,12 +239,14 @@ class SessionRuntime:
         self.session.events.append("report.submitted", runId=run_id, content=rendered, result_path=str(path))
         return rendered
 
-    def begin_submit(self, deliver, context):
+    def begin_submit(self, context):
         """Atomically close guidance, then seal the final result against new mail."""
         with self.lock:
             if self.control.stopped:
                 raise RunCancelled()
-            received = deliver(context, finish=True)
+            if context:
+                context.cancellation.raise_if_cancelled()
+            received = self.steering.has_pending()
             if not received:
                 self.steering.accepting = False
                 self.submitting = True
@@ -203,7 +254,8 @@ class SessionRuntime:
 
     def release_submit(self):
         with self.lock:
-            self.steering.begin()
+            if not self.control.stopped:
+                self.steering.begin()
             self.submitting = False
 
     def _worker(self):
@@ -219,7 +271,9 @@ class SessionRuntime:
             try:
                 self.agent.run(content)
             except Exception as exc:
-                self.session.events.append("turn.failed", reason=str(exc))
+                with self.lock:
+                    self.steering.close()
+                    self.session.events.append("turn.failed", reason=str(exc))
             finally:
                 try:
                     if self.parent_session_id:
@@ -227,6 +281,7 @@ class SessionRuntime:
                 finally:
                     with self.lock:
                         self.steering.close()
+                        self.steering.run_id = None
                         self.busy = False
                         self._active_web_message_id = None
                         self.submitting = False

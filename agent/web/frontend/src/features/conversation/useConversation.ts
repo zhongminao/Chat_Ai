@@ -1,6 +1,6 @@
 import { useEffect, useReducer, useRef } from 'react';
-import { api } from '../../api/client';
-import type { ImageAsset, SessionSummary } from '../../api/types';
+import { api, ApiError } from '../../api/client';
+import type { ImageAsset, PendingGuidance, SessionSummary } from '../../api/types';
 import { SessionStream, type StreamTarget } from '../../api/events';
 import { conversationReducer, emptyConversation, type Conversation, type Action } from '../../state/conversation';
 import { MessageOutbox, newMessageId, type OutboxEntry } from './messageOutbox';
@@ -10,7 +10,8 @@ export const errorMessage = (error: unknown) => error instanceof Error ? error.m
 const terminal = new Set(['turn.completed', 'turn.cancelled', 'turn.failed']);
 const activityEvents = new Set([...terminal, 'message.delta', 'report.submitted']);
 
-type Pending = 'guide' | 'stop' | 'model' | null;
+type Pending = 'stop' | 'model' | null;
+export type GuidanceAction = 'withdraw' | 'edit' | 'urgent';
 interface SessionView {
   view: Conversation;
   confirmed: number;
@@ -24,6 +25,7 @@ interface SessionView {
   historyError: string | null;
   pending: Pending;
   stopRequested: boolean;
+  guidanceActions: Map<string, { action: GuidanceAction; confirmed: boolean }>;
 }
 
 export function useConversation(id: string | null, sessions: SessionSummary[], onSessionsChanged: () => void) {
@@ -43,7 +45,14 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
   const confirmed = Object.fromEntries([...views.current].map(([key, item]) => [key, item.confirmed]));
   const apply = (item: SessionView, action: Action) => {
     item.view = conversationReducer(item.view, action);
-    if (item.view.ready) item.confirmed = item.view.seq;
+    if (item.view.ready) {
+      item.confirmed = item.view.seq;
+      for (const [id, operation] of item.guidanceActions) {
+        if (!operation.confirmed) continue;
+        const queued = item.view.items.find(entry => entry.id === `guidance:${id}` && entry.kind === 'text' && entry.guidance === 'queued');
+        if (!queued || (queued.kind === 'text' && queued.urgent)) item.guidanceActions.delete(id);
+      }
+    }
     render();
   };
 
@@ -51,7 +60,7 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
     const item: SessionView = {
       view: emptyConversation(), confirmed: 0, activity: 0, connected: false, initialized: false,
       controller: new AbortController(), failed: false, loadingMore: false, historyError: null,
-      pending: null, stopRequested: false,
+      pending: null, stopRequested: false, guidanceActions: new Map(),
       target: {
         cursor: () => item.view.seq,
         initialize: session => {
@@ -60,7 +69,12 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
           if (!session.busy) item.stopRequested = false;
           apply(item, { type: 'initialize', session });
         },
-        ready: seq => { if (!item.controller.signal.aborted) apply(item, { type: 'ready', seq }); },
+        ready: seq => {
+          if (item.controller.signal.aborted) return;
+          apply(item, { type: 'ready', seq });
+          outbox.reconcile(key, [], item.view.seq, item.view.session?.pendingGuidance);
+          render();
+        },
         connection: connected => {
           if (item.controller.signal.aborted) return;
           item.connected = connected;
@@ -133,7 +147,7 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
       if (unread || (item?.activity ?? 0) > (readThrough[session.id] ?? activity)) keep.add(session.id);
       // A background session stays subscribed through its terminal event,
       // even if the last polled summary still shows the preceding turn.
-      if (session.busy || item?.view.busy || outbox.entries(session.id).some(message => !message.retry) || (unread && activity > (item?.confirmed ?? 0))) {
+      if (session.busy || item?.view.busy || outbox.entries(session.id).some(message => !message.retry && !message.rejected) || (unread && activity > (item?.confirmed ?? 0))) {
         wanted.add(session.id); keep.add(session.id);
       }
     }
@@ -198,11 +212,16 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
   async function postMessage(session: string, message: OutboxEntry) {
     outbox.set(session, { ...message, retry: false }); render();
     try {
-      const result = await api.send(session, message.content, message.images, message.files, message.id);
+      const { id, runId, content, images, files } = message;
+      let acceptedSeq: number | undefined, interrupted: boolean | undefined;
+      if (runId) {
+        acceptedSeq = (await api.guide(session, id, runId, content, images, files)).queued_seq;
+      } else {
+        ({ started_seq: acceptedSeq, interrupted } = await api.send(session, content, images, files, id));
+      }
       const current = outbox.entries(session).find(entry => entry.id === message.id);
       if (current) {
-        const ack = { ...current, startedSeq: result.started_seq,
-          interrupted: result.interrupted, retry: Boolean(result.interrupted) };
+        const ack = { ...current, acceptedSeq, interrupted, retry: Boolean(interrupted) };
         outbox.set(session, ack);
         const view = views.current.get(session);
         outbox.reconcile(session, [], view?.view.seq ?? 0);
@@ -213,9 +232,14 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
         }, 15_000);
       }
       changed.current();
-    } catch {
+    } catch (error) {
       const current = outbox.entries(session).find(entry => entry.id === message.id);
-      if (current) outbox.set(session, { ...current, retry: true });
+      if (current) {
+        const rejected = Boolean(message.runId && error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429);
+        outbox.set(session, { ...current, retry: !rejected, rejected });
+        const view = views.current.get(session);
+        if (view && rejected) apply(view, { type: 'error', error: `引导未入队：${errorMessage(error)}` });
+      }
     } finally { render(); }
   }
 
@@ -224,18 +248,46 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
     return true;
   }
 
+  async function changeGuidance(messageId: string, action: GuidanceAction) {
+    if (!id || !entry || !ready || entry.guidanceActions.has(messageId) ||
+        (action === 'urgent' && (!displayed.busy || entry.pending || entry.stopRequested))) return;
+    const operation = { action, confirmed: false };
+    entry.guidanceActions.set(messageId, operation);
+    apply(entry, { type: 'error', error: null });
+    try {
+      if (action === 'urgent') await api.expediteGuidance(id, messageId);
+      else await api.withdrawGuidance(id, messageId);
+      operation.confirmed = true;
+      return true;
+    } catch (error) {
+      const name = action === 'urgent' ? '立即引导' : action === 'edit' ? '修改引导' : '撤回';
+      const detail = error instanceof ApiError ? errorMessage(error) : '未收到确认，请重试';
+      apply(entry, { type: 'error', error: `${name}：${detail}` });
+      return false;
+    } finally {
+      if (!operation.confirmed) entry.guidanceActions.delete(messageId);
+      apply(entry, { type: 'error', error: entry.view.error });
+    }
+  }
+
+  const guidance: PendingGuidance[] = displayed.items.flatMap(item => item.kind === 'text' && item.guidance === 'queued'
+    ? [{ messageId: item.id.slice('guidance:'.length), content: item.content, urgent: item.urgent,
+      images: item.images?.flatMap(id => displayed.images.filter(image => image.id === id)), draft: item.guidanceDraft, runId: item.guidanceRunId }]
+    : []);
+
   return {
     ...displayed, ready, connected: Boolean(entry?.connected), connectionFailed: Boolean(entry?.failed), confirmed, readThrough,
     loadMore, loadingMore: entry?.loadingMore ?? false, historyError: entry?.historyError ?? null,
     retryHistory: () => { if (id) retry(id); },
     pending: entry?.pending ?? (displayed.busy && entry?.stopRequested ? 'stop' : null),
-    outbox: id ? outbox.entries(id) : [],
+    outbox: id ? outbox.entries(id).filter(message => !message.runId) : [],
+    guidanceOutbox: id ? outbox.entries(id).filter(message => message.runId) : [],
     hasOutbox: (sessionId: string) => outbox.entries(sessionId).length > 0,
     sendTo,
     send: (content: string, images: string[], files: string[]) => Boolean(id && sendTo(id, content, images, files)),
     retryMessage: (messageId: string) => {
       const message = id && outbox.entries(id).find(entry => entry.id === messageId && entry.retry);
-      if (!id || !message) return;
+      if (!id || !message || message.rejected) return;
       if (!message.interrupted) { void postMessage(id, message); return; }
       // A durable receipt with no live turn cannot start again. A deliberate
       // retry after that server verdict is a new attempt, not a network retry.
@@ -244,7 +296,25 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
       void postMessage(id, next);
     },
     clearOutbox: (session: string) => outbox.clear(session),
-    guide: (messageId: string, text: string, images: string[], files: string[] = []) => command('guide', session => api.guide(session, messageId, text, images, files)),
+    guide: (content: string, images: string[], files: string[]) => {
+      if (!id || !entry || !ready || !displayed.busy || !displayed.runId || entry.stopRequested) return false;
+      void postMessage(id, { id: newMessageId(), content, images, files, runId: displayed.runId, retry: false });
+      return true;
+    },
+    guidance, guidanceActions: entry?.guidanceActions,
+    withdrawGuidance: (messageId: string, edit = false) => changeGuidance(messageId, edit ? 'edit' : 'withdraw'),
+    expediteGuidance: (messageId: string) => changeGuidance(messageId, 'urgent'),
+    discardRejected: (messageId: string) => {
+      if (!id || !outbox.entries(id).some(message => message.id === messageId && message.rejected)) return;
+      outbox.remove(id, messageId); render();
+    },
+    sendRejected: (messageId: string) => {
+      if (!id || !ready || displayed.busy) return;
+      const message = outbox.entries(id).find(item => item.id === messageId && item.rejected);
+      if (!message) return;
+      outbox.remove(id, messageId);
+      sendTo(id, message.content, message.images, message.files);
+    },
     registerImage: (image: ImageAsset) => { if (entry) apply(entry, { type: 'image', image }); },
     stop: () => command('stop', session => api.stop(session)),
     switchModel: (provider: string, model: string, effort?: string) => command('model', async session => {

@@ -75,7 +75,7 @@ class AgentRuntime:
         update = transitions.submit(self.state, content)
         if context:
             context.cancellation.raise_if_cancelled()
-        if self.begin_submit(lambda *_args, **_kwargs: self.steering.has_pending(), context):
+        if self.begin_submit(context):
             return "Report not submitted: new runtime input is pending. Process it and call submit again."
         self.apply(update)
         run_id = transitions.execution(self.state)['id']
@@ -100,7 +100,9 @@ class AgentRuntime:
             return run_turn(self, prompt, context)
         except (RunCancelled, KeyboardInterrupt):
             context.cancellation.cancel()
-            self.apply(message_updates.cancel(self.state))
+            with self.steering.lock:
+                self.steering.close()
+                self.apply(message_updates.cancel(self.state))
             if not own_token:
                 raise
             execution = transitions.execution(self.state)
@@ -113,7 +115,9 @@ class AgentRuntime:
             print()
             return answer
         except Exception as exc:
-            self.apply(transitions.fail(self.state, str(exc)))
+            with self.steering.lock:
+                self.steering.close()
+                self.apply(transitions.fail(self.state, str(exc)))
             raise
         finally:
             # A cancelled or failed tool batch must not activate a previous discovery

@@ -55,7 +55,7 @@ function props(): ComponentProps<typeof Composer> {
     accessMode: 'full_access', accessDisabled: false, approvals: null, onAccessChange: vi.fn(),
     model: null, models: [], modelsRefreshing: false, modelsError: null, onRefreshModels: async () => {},
     sessionId: null, images: [], onUploaded: vi.fn(), onSend: vi.fn(async () => true),
-    onGuide: vi.fn(async () => true), acceptedGuidance: [], onStop: vi.fn(async () => true),
+    onGuide: vi.fn(() => true), guidance: [], onWithdraw: vi.fn(), onExpedite: vi.fn(), onStop: vi.fn(async () => true),
     onModelChange: async () => true,
   };
 }

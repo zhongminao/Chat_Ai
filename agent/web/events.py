@@ -21,6 +21,9 @@ logger = logging.getLogger(__name__)
 def initialize(runtime: SessionRuntime, after: int) -> tuple[dict, list[dict]]:
     with runtime.lock:
         log = runtime.session.events
+        # Guidance mutations and publication of an active run use this same
+        # lock, so these fields represent the journal high-water mark even
+        # though older replay frames follow session.init on the wire.
         sequence, latest = log.view_snapshot()
         reset = after > sequence
         cursor = 0 if reset else after
@@ -31,8 +34,10 @@ def initialize(runtime: SessionRuntime, after: int) -> tuple[dict, list[dict]]:
                  if measured.get('seq', 0) > changed.get('seq', 0) else None)
         terminal_seq = max(latest.get(kind, {}).get('seq', 0) for kind in TERMINAL)
         started_seq = latest.get('turn.started', {}).get('seq', 0)
+        busy = runtime.busy and (not terminal_seq or started_seq > terminal_seq)
         state = {'type': 'session.init', 'id': runtime.session.id, 'seq': sequence, 'after': cursor,
-                 'reset': reset, 'busy': runtime.busy and (not terminal_seq or started_seq > terminal_seq),
+                 'reset': reset, 'busy': busy, 'runId': runtime.steering.run_id if busy else None,
+                 'pendingGuidance': runtime.steering.pending,
                  'model': model, 'contextUsage': usage, 'parent_session_id': runtime.parent_session_id,
                  'images': runtime.session.images.list()}
     return state, log.read(cursor, through=sequence) if cursor < sequence else []

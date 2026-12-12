@@ -1,6 +1,6 @@
-import type { AgentEvent } from '../../api/types';
+import type { AgentEvent, PendingGuidance } from '../../api/types';
 
-export type OutgoingMessage = { id: string; content: string; images: string[]; files: string[]; startedSeq?: number; interrupted?: boolean };
+export type OutgoingMessage = { id: string; content: string; images: string[]; files: string[]; acceptedSeq?: number; runId?: string; rejected?: boolean; interrupted?: boolean };
 export type OutboxEntry = OutgoingMessage & { retry: boolean };
 
 // getRandomValues also works when the app is accessed over HTTP on the LAN.
@@ -27,7 +27,7 @@ export class MessageOutbox {
     let entries: OutboxEntry[] = [];
     try {
       const saved: OutgoingMessage[] = JSON.parse(sessionStorage.getItem(storageKey(session)) ?? '[]');
-      entries = saved.map(message => ({ ...message, retry: true }));
+      entries = saved.map(message => ({ ...message, retry: !message.rejected }));
     } catch { /* Some browsers disable tab storage. Keep the in-memory copy. */ }
     this.sessions.set(session, entries);
     return entries;
@@ -39,11 +39,20 @@ export class MessageOutbox {
       ? current.map(entry => entry.id === message.id ? message : entry) : [...current, message]);
   }
 
-  reconcile(session: string, events: AgentEvent[], seq: number) {
+  remove(session: string, id: string) {
+    this.save(session, this.entries(session).filter(entry => entry.id !== id));
+  }
+
+  reconcile(session: string, events: AgentEvent[], seq: number, pending: PendingGuidance[] = []) {
     const current = this.entries(session);
     if (!current.length) return;
-    const confirmed = new Set(events.flatMap(event => event.type === 'turn.started' && event.clientMessageId ? [event.clientMessageId] : []));
-    const remaining = current.filter(entry => !confirmed.has(entry.id) && (entry.startedSeq === undefined || entry.startedSeq > seq));
+    const confirmed = new Set(events.flatMap(event => {
+      if (event.type === 'turn.started' && event.clientMessageId) return [event.clientMessageId];
+      if (event.type === 'guidance.queued' || event.type === 'guidance.applied' || event.type === 'guidance.withdrawn') return [event.messageId];
+      return [];
+    }));
+    for (const item of pending) confirmed.add(item.messageId);
+    const remaining = current.filter(entry => !confirmed.has(entry.id) && (entry.acceptedSeq === undefined || entry.acceptedSeq > seq));
     if (remaining.length !== current.length) this.save(session, remaining);
   }
 

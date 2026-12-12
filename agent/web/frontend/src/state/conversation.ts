@@ -1,7 +1,7 @@
-import type { AgentEvent, ContextUsage, HistoryPage, ImageAsset, Model, SessionState, ToolProcess, QuestionOption, QuestionAnswer } from '../api/types';
+import type { AgentEvent, ContextUsage, HistoryPage, ImageAsset, Model, SessionState, ToolProcess, QuestionOption, QuestionAnswer, PendingGuidance } from '../api/types';
 
 export type TextItem = { id: string; kind: 'text'; role: 'user' | 'assistant'; content: string; images?: string[];
-  guidance?: 'queued' | 'applied' | 'undelivered' };
+  guidance?: 'queued' | 'applied' | 'undelivered'; urgent?: boolean; guidanceDraft?: PendingGuidance['draft']; guidanceRunId?: string };
 export type ToolItem = { id: string; kind: 'tool'; name: string; callId?: string; arguments?: unknown; result?: unknown; readImageIds?: string[]; process?: ToolProcess; status: 'running' | 'completed' | 'interrupted' | 'skipped' | 'rejected' };
 export type ExecutionItem = TextItem | ToolItem;
 export type ContextCompactionItem = { id: string; kind: 'context'; status: 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'; reason?: string };
@@ -16,6 +16,7 @@ export interface Conversation {
   seq: number;
   assistantId: string | null;
   busy: boolean;
+  runId: string | null;
   ready: boolean;
   model: Model | null;
   error: string | null;
@@ -30,7 +31,7 @@ export interface Conversation {
 }
 
 export const emptyConversation = (): Conversation => ({
-  contextUsage: null, items: [], images: [], seq: 0, assistantId: null, busy: false, ready: false,
+  contextUsage: null, items: [], images: [], seq: 0, assistantId: null, busy: false, runId: null, ready: false,
   model: null, error: null, session: null, execution: null,
   minSeq: 0, hasMore: false, history: [], snapshotSeq: 0, live: [], revision: 0,
 });
@@ -58,20 +59,26 @@ function applyEvent(state: Conversation, event: AgentEvent): Conversation {
   let next = { ...state, seq: event.seq };
   switch (event.type) {
     case 'turn.started':
-      next = { ...next, busy: true, assistantId: null, error: null,
+      next = { ...next, busy: true, runId: event.runId ?? null, assistantId: null, error: null,
         execution: { startIndex: state.items.length + 1, startedAt: event.time },
         items: [...state.items, { id: `user:${event.clientMessageId ?? event.seq}`, kind: 'text', role: 'user', content: event.prompt,
           images: event.images?.map(image => image.id) }] };
       break;
     case 'guidance.queued':
-      next.items = [...state.items, { id: `guidance:${event.messageId}`, kind: 'text', role: 'user',
-        content: event.content, images: event.images?.map(image => image.id), guidance: 'queued' }];
+      next.items = [...state.items, guidanceItem(event, 'queued')];
+      break;
+    case 'guidance.urgent':
+      next.items = state.items.map(item => item.id === `guidance:${event.messageId}` && item.kind === 'text' && item.guidance === 'queued'
+        ? { ...item, urgent: true } : item);
+      break;
+    case 'guidance.withdrawn':
+      next.items = state.items.filter(item => item.id !== `guidance:${event.messageId}`);
       break;
     case 'guidance.applied': {
-      const index = state.items.findIndex(item => item.id === `guidance:${event.messageId}`);
-      next.items = state.items.map(item => item.id === `guidance:${event.messageId}` && item.kind === 'text'
-        ? { ...item, guidance: 'applied' } : item);
-      if (index >= 0) next.execution = { startIndex: Math.max(state.execution?.startIndex ?? 0, index + 1), startedAt: event.time };
+      const item = guidanceItem(event, 'applied');
+      next.items = appendExecution(state.items.filter(entry => entry.id !== item.id), item);
+      const index = next.items.indexOf(item);
+      next.execution = { startIndex: Math.max(state.execution?.startIndex ?? 0, index + 1), startedAt: event.time };
       next.assistantId = null;
       break;
     }
@@ -161,13 +168,13 @@ function applyEvent(state: Conversation, event: AgentEvent): Conversation {
       next.error = event.type === 'turn.failed' ? event.reason : event.reason ?? event.message;
       // Failed and cancelled runs cannot leave a tool card marked as running.
       next.items = interruptPending(state.items);
-      next.busy = false; next.assistantId = null; next.execution = null;
+      next.busy = false; next.runId = null; next.assistantId = null; next.execution = null;
       break;
     case 'turn.cancelled':
       next.items = interruptPending(state.items);
-      next.busy = false; next.assistantId = null; next.execution = null;
+      next.busy = false; next.runId = null; next.assistantId = null; next.execution = null;
       break;
-    case 'turn.completed': next.busy = false; next.assistantId = null; next.execution = null; break;
+    case 'turn.completed': next.busy = false; next.runId = null; next.assistantId = null; next.execution = null; break;
   }
   for (const image of eventImages(event)) {
     if (event.seq > (state.session?.seq ?? 0) || !next.images.some(entry => entry.id === image.id)) {
@@ -211,6 +218,17 @@ function upsertTool(items: Item[], event: ToolEvent): Item[] {
     ...(event.runId ? { callId: event.callId } : {}), ...patch });
 }
 
+function guidanceItem(message: PendingGuidance, status: 'queued' | 'applied'): TextItem {
+  return { id: `guidance:${message.messageId}`, kind: 'text', role: 'user', content: message.content,
+    images: message.images?.map(image => image.id), guidance: status, urgent: message.urgent, guidanceDraft: message.draft, guidanceRunId: message.runId };
+}
+
+function syncPendingGuidance(view: Conversation, session: SessionState): Conversation {
+  if (!session.pendingGuidance) return view;
+  return { ...view, items: [...view.items.filter(item => item.kind !== 'text' || item.guidance !== 'queued'),
+    ...session.pendingGuidance.map(message => guidanceItem(message, 'queued'))] };
+}
+
 function appendExecution(items: Item[], item: Item): Item[] {
   const index = items.findIndex(entry => entry.kind === 'text' && entry.guidance === 'queued');
   return index < 0 ? [...items, item] : [...items.slice(0, index), item, ...items.slice(index)];
@@ -233,11 +251,18 @@ function rebuild(state: Conversation, history: AgentEvent[], live: AgentEvent[],
     revision: state.revision + 1 };
   const merged = [...history, ...live].sort((a, b) => a.seq - b.seq);
   const seen = new Set<number>();
-  let result = merged.reduce((view, event) => {
-    if (seen.has(event.seq)) return view;
+  let result = seed;
+  let synced = false;
+  for (const event of merged) {
+    if (seen.has(event.seq)) continue;
     seen.add(event.seq);
-    return applyEvent(view, event);
-  }, seed);
+    if (!synced && session && event.seq > session.seq) {
+      result = syncPendingGuidance(result, session);
+      synced = true;
+    }
+    result = applyEvent(result, event);
+  }
+  if (!synced && session && result.seq >= session.seq) result = syncPendingGuidance(result, session);
   // Keep the server's current metadata; historical model/image events can be stale.
   const snapshot = session?.seq ?? page.snapshot_seq;
   // Images were merged during replay; only the selected model needs snapshot precedence.
@@ -246,7 +271,7 @@ function rebuild(state: Conversation, history: AgentEvent[], live: AgentEvent[],
   result = { ...result,
     model: changedModel?.type === 'model.changed' ? changedModel.new : state.model,
     contextUsage: state.contextUsage,
-    busy: state.busy,
+    busy: state.busy, runId: state.runId,
     ready: state.ready, error: state.error };
   if (state.ready && !state.busy) {
     result.items = interruptPending(result.items);
@@ -277,9 +302,11 @@ export function conversationReducer(state: Conversation, action: Action): Conver
     case 'ready': {
       if (!state.session || action.seq !== state.session.seq || state.seq < action.seq) return state;
       const busy = state.seq === action.seq ? state.session.busy : state.busy;
-      return { ...state, ready: true, busy,
-        model: state.seq === action.seq ? state.session.model : state.model,
-        items: busy ? state.items : interruptPending(state.items) };
+      const atSnapshot = state.seq === action.seq;
+      const view = atSnapshot ? syncPendingGuidance(state, state.session) : state;
+      return { ...view, ready: true, busy, runId: busy ? (atSnapshot ? state.session.runId ?? state.runId : state.runId) : null,
+        model: atSnapshot ? state.session.model : state.model,
+        items: busy ? view.items : interruptPending(view.items) };
     }
     case 'disconnected': return { ...state, ready: false };
     case 'events': {

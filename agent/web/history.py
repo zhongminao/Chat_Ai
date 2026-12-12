@@ -20,6 +20,8 @@ def _start_of_interaction(records: list[dict]) -> int | None:
 
 def display_event(event: dict) -> dict:
     # Preserve event sequence numbers; tool continuation data is not display history.
+    if event['type'] == 'guidance.queued' and 'fingerprint' in event:
+        return {key: value for key, value in event.items() if key != 'fingerprint'}
     if event['type'] == 'tool_call.delta':
         return {key: value for key, value in event.items() if key != 'delta'}
     if event['type'] == 'reasoning.delta':

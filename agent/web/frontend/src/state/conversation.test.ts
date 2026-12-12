@@ -149,11 +149,41 @@ describe('existing event protocol -> conversation', () => {
         { seq: 5, type: 'turn.started', prompt: 'continue' },
         { seq: 6, type: 'guidance.applied', messageId: 'g', content: 'not yet delivered' },
       ] });
-    expect(resumed.items[1]).toMatchObject({ guidance: 'applied' });
+    expect(resumed.items[2]).toMatchObject({ guidance: 'applied' });
     const reported = reduce(resumed, { type: 'events', events: [{ seq: 7, type: 'report.submitted', content: 'done' }] });
-    expect(reported.items[1]).toMatchObject({ guidance: 'applied' });
+    expect(reported.items[2]).toMatchObject({ guidance: 'applied' });
     expect(reported.items.at(-1)).toMatchObject({ kind: 'report', process: [] });
   });
+  it('recovers queued guidance from an initialization snapshot and never resurrects it during history pagination', () => {
+    const oldQueue = { type: 'guidance.queued', seq: 2, messageId: 'withdrawn', content: 'old draft' } as const;
+    const current = { messageId: 'g', content: 'pending across turns', urgent: true };
+    const before = reduce(emptyConversation(), { type: 'history', page: {
+      events: [{ ...start, seq: 3 }, { ...modelStart, seq: 4 }], snapshot_seq: 4, min_seq: 3, has_more: true,
+    } });
+    let view = reduce(before, { type: 'initialize', session: {
+      ...initialState(5, true), runId: 'run', pendingGuidance: [current],
+    } });
+    view = reduce(view, { type: 'events', events: [{ type: 'guidance.withdrawn', seq: 5, messageId: 'withdrawn' }] });
+    view = reduce(view, { type: 'ready', seq: 5 });
+    expect(view.items.at(-1)).toMatchObject({ id: 'guidance:g', guidance: 'queued', urgent: true });
+    view = reduce(view, { type: 'events', events: [{ type: 'guidance.applied', seq: 6, messageId: 'g', content: current.content }] });
+    view = reduce(view, { type: 'history', older: true, page: { events: [start, oldQueue], min_seq: 1, snapshot_seq: 4, has_more: false } });
+    expect(view.items.map(item => item.id)).toEqual(['user:1', 'user:3', 'guidance:g']);
+    expect(view.items.at(-1)).toMatchObject({ guidance: 'applied' });
+  });
+
+  it('preserves FIFO when marking a queued message urgent and removes only the withdrawn message', () => {
+    const view = replay([start,
+      { type: 'guidance.queued', seq: 2, messageId: 'a', content: 'A' },
+      { type: 'guidance.queued', seq: 3, messageId: 'b', content: 'B' },
+      { type: 'guidance.queued', seq: 4, messageId: 'c', content: 'C' },
+      { type: 'guidance.urgent', seq: 5, messageId: 'c' },
+      { type: 'guidance.withdrawn', seq: 6, messageId: 'b' },
+    ], initialState(6, true));
+    expect(view.items.map(item => item.id)).toEqual(['user:1', 'guidance:a', 'guidance:c']);
+    expect(view.items[2]).toMatchObject({ urgent: true });
+  });
+
   it('keeps rejected operations distinct from executed tools on replay', () => {
     const view = replay([start, requested, { ...completed, result: '[tool denied] 用户拒绝本次操作' }]);
     expect(view.items[1]).toMatchObject({ status: 'rejected' });

@@ -46,7 +46,7 @@ export function useImageDraft(sessionId: string | null, onUploaded: (image: Imag
   }
 
   function restore(images: string[]) {
-    current.current = [...images];
+    current.current = [...new Set([...current.current, ...images])];
     setIds(current.current);
   }
 

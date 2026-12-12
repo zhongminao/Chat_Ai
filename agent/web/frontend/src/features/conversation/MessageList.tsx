@@ -106,6 +106,7 @@ export function MessageList({ footer, items, busy, loading, assistantId, session
     const item = source[index];
     if (item.kind === 'context' || item.kind === 'report') return null;
     if (item.kind === 'question') return <QuestionCard key={item.id} item={item} sessionId={sessionId} disabled={!canAnswer} />;
+    if (item.kind === 'text' && item.guidance === 'queued') return null;
     if (item.kind === 'text') return <article key={item.id} className={`message ${item.role}`}
       aria-label={item.role === 'user' ? '你的消息' : '助手回复'}>
       {sessionId && item.images?.length ? <MessageImages ids={item.images} assets={images} sessionId={sessionId} /> : null}

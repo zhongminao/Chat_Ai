@@ -19,7 +19,7 @@ describe('composer draft restoration', () => {
       onAccessChange={() => {}} model={null} models={[]}
       modelsRefreshing={false} modelsError={null} onRefreshModels={async () => {}} sessionId={sessionId} images={[]}
       onUploaded={() => {}} onSend={async () => true}
-      onGuide={async () => true} acceptedGuidance={[]} onStop={async () => true} onModelChange={async () => true} />);
+      onGuide={() => true} guidance={[]} onWithdraw={() => {}} onExpedite={() => {}} onStop={async () => true} onModelChange={async () => true} />);
     expect(render('draft-session')).toContain('未发送的内容</textarea>');
     expect(render('other-session')).not.toContain('未发送的内容');
     expect(render('draft-session')).toContain('未发送的内容</textarea>');
@@ -34,7 +34,7 @@ describe('attachment menu', () => {
       onAccessChange={() => {}} model={null} models={[]}
       modelsRefreshing={false} modelsError={null} onRefreshModels={async () => {}} sessionId="test" images={[]}
       onUploaded={() => {}} onSend={async () => true}
-      onGuide={async () => true} acceptedGuidance={[]} onStop={async () => true} onModelChange={async () => true} />);
+      onGuide={() => true} guidance={[]} onWithdraw={() => {}} onExpedite={() => {}} onStop={async () => true} onModelChange={async () => true} />);
     expect(html).toContain('aria-label="添加内容"');
     expect(html).toContain('图片</button>');
     expect(html).toContain('附件</button>');
@@ -51,7 +51,7 @@ describe('single composer action', () => {
         onAccessChange={() => {}} model={null} models={[]}
         modelsRefreshing={false} modelsError={null} onRefreshModels={async () => {}} sessionId="test" images={[]}
         onUploaded={() => {}} onSend={async () => true}
-        onGuide={async () => true} acceptedGuidance={[]} onStop={async () => true} onModelChange={async () => true} />);
+        onGuide={() => true} guidance={[]} onWithdraw={() => {}} onExpedite={() => {}} onStop={async () => true} onModelChange={async () => true} />);
       expect(html.match(/class="send-button /g)).toHaveLength(1);
       const action = html.match(/<button type="submit"[^>]*>/)?.[0] ?? '';
       expect(action).toContain(busy ? '停止执行' : '发送消息');
@@ -67,7 +67,7 @@ describe('editing while reconnecting', () => {
       onAccessChange={() => {}} model={null} models={[]}
       modelsRefreshing={false} modelsError={null} onRefreshModels={async () => {}} sessionId="pending-session" images={[]}
       onUploaded={() => {}} onSend={async () => true}
-      onGuide={async () => true} acceptedGuidance={[]} onStop={async () => true} onModelChange={async () => true} />);
+      onGuide={() => true} guidance={[]} onWithdraw={() => {}} onExpedite={() => {}} onStop={async () => true} onModelChange={async () => true} />);
     expect(html).toMatch(/<textarea[^>]*aria-label="消息"[^>]*>/);
     expect(html.match(/<textarea[^>]*>/)?.[0]).not.toContain('disabled');
     expect(html).toContain('连接中…');
@@ -80,7 +80,7 @@ describe('compact composer status', () => {
     pending={null} accessMode="full_access" accessDisabled={false} approvals={null} onAccessChange={() => {}}
     model={null} models={[]} modelsRefreshing={false} modelsError={null} onRefreshModels={async () => {}}
     sessionId="compact-test" images={[]} onUploaded={() => {}} onSend={async () => true}
-    onGuide={async () => true} acceptedGuidance={[]} onStop={async () => true} onModelChange={async () => true}
+    onGuide={() => true} guidance={[]} onWithdraw={() => {}} onExpedite={() => {}} onStop={async () => true} onModelChange={async () => true}
     contextUsage={{ usedTokens: 50, limitTokens: 100, estimated: false }} {...overrides} />);
   it('places the context ring before the model and send action without a permanent status row', () => {
     const html = render();

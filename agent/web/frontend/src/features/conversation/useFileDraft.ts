@@ -37,6 +37,6 @@ export function useFileDraft(sessionId: string | null) {
     if (sessionId === null) removeNewConversationFiles(ids);
     setFiles(current => current.filter(file => !ids.includes(file.id)));
   };
-  const restore = (items: FileAsset[]) => setFiles(current => [...current, ...items]);
+  const restore = (items: FileAsset[]) => setFiles(current => [...current, ...items.filter(item => !current.some(file => file.id === item.id))]);
   return { files, uploading, error, reportError, upload, remove, restore };
 }

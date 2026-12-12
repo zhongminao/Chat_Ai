@@ -12,7 +12,7 @@ it('persists across refresh and reconciles by ID or the server-confirmed sequenc
   });
   const initial = new MessageOutbox();
   initial.set('one', message);
-  initial.set('one', { ...message, id: 'b', startedSeq: 42 });
+  initial.set('one', { ...message, id: 'b', acceptedSeq: 42 });
   initial.set('two', message);
   const reloaded = new MessageOutbox();
   expect(reloaded.entries('one').map(entry => entry.retry)).toEqual([true, true]);

@@ -16,17 +16,25 @@ class CancellationToken:
         self._callbacks: list[Callable[[], None]] = []
 
     def cancel(self) -> None:
+        self.request_cancel()()
+
+    def request_cancel(self) -> Callable[[], None]:
+        """Set the signal now; return callbacks to run after releasing outer locks."""
         with self._lock:
             if self._event.is_set():
-                return
+                return lambda: None
             self._event.set()
             callbacks = list(self._callbacks)
             self._callbacks.clear()
-        for callback in callbacks:
-            try:
-                callback()
-            except Exception:
-                pass
+
+        def notify() -> None:
+            for callback in callbacks:
+                try:
+                    callback()
+                except Exception:
+                    pass
+
+        return notify
 
     def is_cancelled(self) -> bool:
         return self._event.is_set()

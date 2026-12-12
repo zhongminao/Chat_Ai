@@ -10,9 +10,9 @@ describe('guidance delivery position', () => {
       { id: 'guide', kind: 'text', role: 'user', content: 'new direction', guidance }]}
     busy={busy} loading={false} assistantId="old" sessionId="test" images={[]} />);
 
-  it('keeps the execution indicator before queued guidance, without delivery labels', () => {
+  it('keeps queued guidance out of the transcript until delivery', () => {
     const html = render('queued');
-    expect(html.indexOf('run-indicator')).toBeLessThan(html.indexOf('new direction'));
+    expect(html).not.toContain('new direction');
     expect(html.match(/run-indicator/g)).toHaveLength(1);
     expect(html).not.toContain('guidance-status');
   });
@@ -23,9 +23,9 @@ describe('guidance delivery position', () => {
     expect(html).not.toContain('guidance-status');
   });
 
-  it('does not show delivery text when waiting until the next run', () => {
+  it('leaves guidance in the queue card when waiting until the next run', () => {
     const html = render('queued', false);
-    expect(html).toContain('new direction');
+    expect(html).not.toContain('new direction');
     expect(html).not.toContain('guidance-status');
     expect(html).not.toContain('run-indicator');
   });

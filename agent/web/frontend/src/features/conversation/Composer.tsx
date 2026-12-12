@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import type { AccessMode, ContextUsage, ImageAsset, Model, ModelGroup } from '../../api/types';
+import type { AccessMode, ContextUsage, ImageAsset, Model, ModelGroup, PendingGuidance } from '../../api/types';
 import { Icon } from '../../ui/Icon';
 import { ModelPicker } from '../models/ModelPicker';
 import { useImageDraft } from '../images/useImageDraft';
@@ -9,7 +9,8 @@ import { droppedAttachments, selectedFolder } from './folderEntries';
 import { ImageAttachments } from '../images/ImageAttachments';
 import { ContextMeter } from './ContextMeter';
 import { GuidanceQueue } from './GuidanceQueue';
-import { useGuidanceQueue } from './useGuidanceQueue';
+import type { GuidanceAction } from './useConversation';
+import type { OutboxEntry } from './messageOutbox';
 import { clearTextDraftIfUnchanged, readTextDraft, writeTextDraft } from './textDraft';
 
 interface Props {
@@ -18,21 +19,33 @@ interface Props {
   onAccessChange: (mode: AccessMode) => void;
   ready: boolean; connected: boolean; connectionFailed?: boolean; busy: boolean;
   readOnly: boolean;
-  pending: 'send' | 'guide' | 'stop' | 'model' | null;
+  pending: 'send' | 'stop' | 'model' | null;
   model: Model | null; models: ModelGroup[];
   modelsRefreshing: boolean; modelsError: string | null; onRefreshModels: () => Promise<void>;
   sessionId: string | null; images: ImageAsset[];
   onUploaded: (image: ImageAsset) => void;
   onSend: (text: string, images: string[], files: string[]) => boolean | Promise<boolean>;
-  onGuide: (id: string, text: string, images: string[], files: string[]) => Promise<boolean>;
-  acceptedGuidance: string[];
+  onGuide: (text: string, images: string[], files: string[]) => boolean;
+  guidance: PendingGuidance[];
+  waitingForTool?: boolean;
+  runId?: string | null;
+  guidanceActions?: ReadonlyMap<string, { action: GuidanceAction }>;
+  guidanceOutbox?: OutboxEntry[];
+  onRetryGuidance?: (id: string) => void;
+  onDiscardRejected?: (id: string) => void;
+  onSendRejected?: (id: string) => void;
+  onWithdraw: (id: string, edit?: boolean) => void | Promise<boolean | undefined>;
+  onExpedite: (id: string) => void;
   onStop: () => Promise<boolean>;
   onModelChange: (provider: string, model: string, effort?: string) => Promise<boolean>;
 }
 
 export function Composer(props: Props) {
   const [text, setText] = useState(() => readTextDraft(props.sessionId));
-  function updateText(value: string) { writeTextDraft(props.sessionId, value); setText(value); }
+  const [editNotice, setEditNotice] = useState<string | null>(null);
+  const [recalling, setRecalling] = useState(false);
+  const editLock = useRef(false);
+  function updateText(value: string) { setEditNotice(null); writeTextDraft(props.sessionId, value); setText(value); }
   const textarea = useRef<HTMLTextAreaElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -55,24 +68,23 @@ export function Composer(props: Props) {
   const draft = useImageDraft(props.sessionId, props.onUploaded);
   const fileDraft = useFileDraft(props.sessionId);
   const draftImages = props.sessionId === null ? draft.localImages : props.images;
-  const guidance = useGuidanceQueue(props.sessionId, props.acceptedGuidance);
   const textRef = useRef(text); textRef.current = text;
   useLayoutEffect(() => {
     const element = textarea.current;
     if (element) { element.style.height = 'auto'; element.style.height = `${Math.min(element.scrollHeight, 220)}px`; }
   }, [text]);
-  const canEditFiles = !props.readOnly && props.ready && props.connected && !props.pending && !draft.uploading && !fileDraft.uploading;
+  const canEditFiles = !props.readOnly && props.ready && props.connected && !props.pending && !recalling && !draft.uploading && !fileDraft.uploading;
   const canEditImages = canEditFiles;
   const hasInput = Boolean(text.trim() || draft.ids.length || fileDraft.files.length);
   const stopAction = props.busy && !hasInput;
-  const disabled = props.readOnly || Boolean(props.pending) || (props.sessionId === null && !props.ready) ||
-    (stopAction && (!props.ready || !props.connected)) ||
+  const disabled = props.readOnly || recalling || Boolean(props.pending) || (props.sessionId === null && !props.ready) ||
+    (props.busy && (!props.ready || !props.connected)) ||
     (!stopAction && (draft.uploading || fileDraft.uploading || !hasInput));
   async function send() {
     const content = text;
     const images = [...draft.ids];
     const files = [...fileDraft.files];
-    if (await props.onSend(content, images, files.map(file => file.id))) {
+    if (await (props.busy ? props.onGuide : props.onSend)(content, images, files.map(file => file.id))) {
       if (clearTextDraftIfUnchanged(props.sessionId, content) && textRef.current === content) setText('');
       draft.remove(images); fileDraft.remove(files.map(file => file.id));
       textarea.current?.focus();
@@ -80,16 +92,29 @@ export function Composer(props: Props) {
   }
 
   async function submit() {
-    if (disabled) return;
+    if (disabled || editLock.current) return;
     if (stopAction) { await props.onStop(); return; }
-    if (props.busy) {
-      const content = text;
-      const images = [...draft.ids];
-      const files = [...fileDraft.files];
-      guidance.add(content, images, files);
-      updateText(''); draft.remove(images); fileDraft.remove(files.map(file => file.id));
-    } else {
-      await send();
+    await send();
+  }
+
+  async function editGuidance(item: PendingGuidance) {
+    if (editLock.current || !props.ready || !props.connected || props.readOnly) return;
+    if (readTextDraft(props.sessionId).length || draft.ids.length || fileDraft.files.length || draft.uploading || fileDraft.uploading) {
+      setEditNotice('输入栏已有内容，请先处理后再修改引导。');
+      return;
+    }
+    editLock.current = true; setRecalling(true); setEditNotice(null);
+    let restored = false;
+    try {
+      if (await props.onWithdraw(item.messageId, true)) {
+        updateText(item.draft?.content ?? item.content);
+        draft.restore(item.images?.map(image => image.id) ?? []);
+        fileDraft.restore(item.draft?.files ?? []);
+        restored = true;
+      }
+    } finally {
+      editLock.current = false; setRecalling(false);
+      if (restored) textarea.current?.focus();
     }
   }
 
@@ -100,10 +125,11 @@ export function Composer(props: Props) {
 
   return <div className="composer-wrap">
     {props.approvals}
-    <GuidanceQueue items={guidance.items} disabled={props.readOnly || !props.ready || !props.connected || Boolean(props.pending)}
-      canEdit={!text.trim() && !draft.ids.length && !fileDraft.files.length && !draft.uploading && !fileDraft.uploading} onRemove={guidance.remove}
-      onEdit={item => { guidance.remove(item.id); updateText(item.text); draft.restore(item.images); fileDraft.restore(item.files); textarea.current?.focus(); }}
-      onGuide={item => { void props.onGuide(item.id, item.text, item.images, item.files.map(file => file.id)).then(sent => { if (sent) guidance.remove(item.id); }); }} />
+    <GuidanceQueue items={props.guidance} actions={props.guidanceActions} busy={props.busy} waitingForTool={props.waitingForTool}
+      canExpedite={props.busy && !props.pending} runId={props.runId} local={props.guidanceOutbox}
+      disabled={props.readOnly || !props.ready || !props.connected || recalling}
+      onWithdraw={props.onWithdraw} onEdit={item => { void editGuidance(item); }} onExpedite={props.onExpedite}
+      onRetry={props.onRetryGuidance} onDiscardRejected={props.onDiscardRejected} onSendRejected={props.onSendRejected} />
     <form className="composer" onSubmit={event => { event.preventDefault(); void submit(); }}
       onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
       onDrop={event => {
@@ -137,7 +163,7 @@ export function Composer(props: Props) {
           const files = Array.from(event.clipboardData.files).filter(file => file.type.startsWith('image/'));
           if (files.length && canEditImages) { event.preventDefault(); void draft.upload(files); }
         }}
-        disabled={props.readOnly} onChange={event => updateText(event.target.value)} onKeyDown={event => {
+        disabled={props.readOnly} readOnly={recalling} onChange={event => { if (!editLock.current) updateText(event.target.value); }} onKeyDown={event => {
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
             event.preventDefault(); if (hasInput) void submit();
           }
@@ -181,13 +207,14 @@ export function Composer(props: Props) {
         refreshing={props.modelsRefreshing} error={props.modelsError} onRefresh={props.onRefreshModels}
         disabled={props.readOnly || !props.ready || !props.connected || props.busy || (props.pending !== null && props.pending !== 'model')} onChange={props.onModelChange} />
         <button type="submit" className={`send-button ${stopAction ? 'stop-button' : ''}`} disabled={disabled}
-          aria-label={stopAction ? '停止执行' : props.busy ? '加入引导队列' : '发送消息'}
-          title={stopAction ? '停止执行' : props.busy ? '加入前端队列，点击引导后才发送' : '发送消息'}>
+          aria-label={stopAction ? '停止执行' : props.busy ? '发送引导消息' : '发送消息'}
+          title={stopAction ? '停止执行' : props.busy ? '发送到引导队列，模型将在下一次读取输入时处理' : '发送消息'}>
           {stopAction ? <span className="stop-square" /> : <Icon name="arrow" size={20} />}
         </button>
         </div>
       </div>
     </form>
+    {editNotice && <div className="composer-notice" role="status">{editNotice}</div>}
     {notice && <div className="composer-notice" role="status">{notice}</div>}
   </div>;
 }

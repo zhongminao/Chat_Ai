@@ -217,12 +217,16 @@ class FileStore:
         return {**record, "path": str(path.resolve())}
 
     def format_message(self, text: str, identifiers: list[str]) -> str:
+        return self.prepare_message(text, identifiers)[0]
+
+    def prepare_message(self, text: str, identifiers: list[str]) -> tuple[str, list[dict]]:
         if not identifiers:
-            return text
+            return text, []
         if len(identifiers) != len(set(identifiers)):
             raise ValueError("附件引用不能重复")
         files = [self.get(identifier) for identifier in identifiers]
-        return "\n".join(
+        formatted = "\n".join(
             (f"文件夹附件：{file['filename']}，目录路径：{file['path']}" if file.get("kind") == "folder"
              else f"附件：{file['filename']}，路径：{file['path']}") for file in files
         ) + (f"\n\n{text}" if text else "")
+        return formatted, files

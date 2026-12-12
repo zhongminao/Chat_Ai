@@ -81,7 +81,11 @@ export function App() {
             busy={!isDraft && conversation.busy} pending={isDraft ? draftSending ? 'send' : null : conversation.pending} model={isDraft ? newConversation.model : conversation.model} models={sessions.models}
             modelsRefreshing={sessions.modelsRefreshing} modelsError={sessions.modelsError} onRefreshModels={sessions.refreshModels}
             sessionId={sessions.selected} images={conversation.images} onUploaded={conversation.registerImage}
-            acceptedGuidance={conversation.items.filter(item => item.kind === 'text' && item.guidance).map(item => item.id.slice('guidance:'.length))}
+            guidance={conversation.guidance} guidanceActions={conversation.guidanceActions} runId={conversation.runId}
+            guidanceOutbox={conversation.guidanceOutbox} onRetryGuidance={conversation.retryMessage}
+            onDiscardRejected={conversation.discardRejected} onSendRejected={conversation.sendRejected}
+            waitingForTool={conversation.items.some(item => item.kind === 'tool' && item.status === 'running' || item.kind === 'question' && item.status === 'pending')}
+            onWithdraw={conversation.withdrawGuidance} onExpedite={conversation.expediteGuidance}
             onSend={isDraft ? newConversation.send : conversation.send} onGuide={conversation.guide} onStop={conversation.stop} onModelChange={isDraft ? newConversation.selectModel : conversation.switchModel} />
         } />
     </main>

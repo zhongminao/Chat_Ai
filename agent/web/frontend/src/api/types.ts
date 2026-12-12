@@ -43,6 +43,11 @@ export interface HistoryPage {
 
 export interface ContextUsage { usedTokens: number; limitTokens: number; estimated: boolean }
 
+export interface PendingGuidance {
+  messageId: string; content: string; images?: ImageAsset[]; urgent?: boolean; runId?: string;
+  draft?: { content: string; files: FileAsset[] };
+}
+
 export interface SessionState {
   contextUsage?: ContextUsage | null;
   id: string;
@@ -50,6 +55,8 @@ export interface SessionState {
   after: number;
   reset: boolean;
   busy: boolean;
+  runId?: string | null;
+  pendingGuidance?: PendingGuidance[];
   model: Model;
   parent_session_id?: string | null;
   images?: ImageAsset[];
@@ -89,8 +96,8 @@ export interface QuestionAnswer { option_index: number | null; text: string }
 interface EventEnvelope { seq: number; runId?: string; time?: number }
 export type AgentEvent = EventEnvelope & (
   | { type: 'turn.started'; prompt: string; clientMessageId?: string; images?: ImageAsset[]; currentTime?: string }
-  | { type: 'guidance.queued' | 'guidance.applied'; messageId: string; content: string; images?: ImageAsset[] }
-  | { type: 'guidance.undelivered'; messageId: string }
+  | ({ type: 'guidance.queued' | 'guidance.applied' } & PendingGuidance)
+  | { type: 'guidance.undelivered' | 'guidance.withdrawn' | 'guidance.urgent'; messageId: string }
   | { type: 'mailbox.notified'; messageIds: string[] }
   | { type: 'mailbox.correction'; messageId: string; senderId: string; content: string }
   | { type: 'model.started'; round: number }

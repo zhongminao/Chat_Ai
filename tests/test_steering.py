@@ -70,10 +70,10 @@ class SteeringTests(unittest.TestCase):
             path = f'/api/sessions/{self.main.session.id}'
             self.main.enqueue('initial request')
             self.assertTrue(self.entered.wait(3))
-            data = {'message_id': 'guide-one', 'content': 'use official sources'}
+            data = {'message_id': 'guide-one', 'content': 'use official sources', 'run_id': self.main.steering.run_id}
             self.assertEqual(client.post(path + '/guidance', json=data).status_code, 200)
             self.assertEqual(client.post(path + '/guidance', json=data).status_code, 200)
-            self.assertEqual(client.post(path + '/guidance', json={**data, 'content': 'changed'}).status_code, 400)
+            self.assertEqual(client.post(path + '/guidance', json={**data, 'content': 'changed'}).status_code, 409)
             self.main.send('also verify dates', 'guide-two')
             self.assertEqual(len(self.requests), 1)
             self.assertNotIn('use official sources', [m.get('content') for m in self.main.state['messages']])

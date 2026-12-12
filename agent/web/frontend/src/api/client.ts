@@ -44,8 +44,14 @@ export const api = {
     request<{ accepted: boolean; started_seq?: number; interrupted?: true }>(`${sessionPath(id)}/messages`, {
       ...post({ content, images, files, client_message_id: messageId }), signal: AbortSignal.timeout(15_000),
     }),
-  guide: (id: string, messageId: string, content: string, images: string[], files: string[] = []) => request<{ accepted: boolean }>(
-    `${sessionPath(id)}/guidance`, post({ message_id: messageId, content, images, files })),
+  guide: (id: string, messageId: string, runId: string, content: string, images: string[], files: string[]) =>
+    request<{ accepted: boolean; queued_seq: number }>(`${sessionPath(id)}/guidance`, {
+      ...post({ message_id: messageId, run_id: runId, content, images, files }), signal: AbortSignal.timeout(15_000),
+    }),
+  withdrawGuidance: (id: string, messageId: string) => request<{ withdrawn: boolean }>(
+    `${sessionPath(id)}/guidance/${encodeURIComponent(messageId)}`, { method: 'DELETE', signal: AbortSignal.timeout(15_000) }),
+  expediteGuidance: (id: string, messageId: string) => request<{ accepted: boolean; already_applied?: boolean }>(
+    `${sessionPath(id)}/guidance/${encodeURIComponent(messageId)}/urgent`, { ...post(), signal: AbortSignal.timeout(15_000) }),
   uploadImage: (id: string, file: File) => {
     const body = new FormData(); body.append('file', file);
     return request<{ image: ImageAsset }>(`${sessionPath(id)}/images`, { method: 'POST', body });

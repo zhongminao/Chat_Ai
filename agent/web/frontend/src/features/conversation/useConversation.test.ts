@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../api/client';
+import { api, ApiError } from '../../api/client';
 import type { StreamTarget } from '../../api/events';
 import type { HistoryPage, SessionSummary } from '../../api/types';
 import { sessionIndicator } from '../sessions/useSessionReadState';
@@ -37,7 +37,8 @@ vi.mock('react', () => ({
     hooks.pending.push(() => { effect.cleanup?.(); effect.cleanup = setup() || undefined; });
   },
 }));
-vi.mock('../../api/client', () => ({ api: { history: vi.fn(), send: vi.fn() } }));
+vi.mock('../../api/client', async original => ({ ...await original<typeof import('../../api/client')>(),
+  api: { history: vi.fn(), send: vi.fn(), guide: vi.fn(), withdrawGuidance: vi.fn(), expediteGuidance: vi.fn() } }));
 vi.mock('../../api/events', () => ({ SessionStream: class {
   setTargets(targets: Map<string, StreamTarget>) { hooks.targets = targets; }
   stop() { hooks.targets.clear(); }
@@ -60,10 +61,10 @@ function render(id: string | null) {
   hooks.pending.splice(0).forEach(run => run());
   return view;
 }
-function initialize(id: string, seq: number, busy: boolean) {
+function initialize(id: string, seq: number, busy: boolean, pendingGuidance?: import('../../api/types').PendingGuidance[]) {
   const target = hooks.targets.get(id)!;
   target.connection(true);
-  target.initialize({ id, seq, after: target.cursor(), busy, reset: false, model: { provider: 'local', name: 'test' } });
+  target.initialize({ id, seq, after: target.cursor(), busy, runId: busy ? 'run-one' : null, pendingGuidance, reset: false, model: { provider: 'local', name: 'test' } });
   return target;
 }
 
@@ -172,4 +173,68 @@ describe('optimistic sends', () => {
     expect(view.items.at(-1)).toMatchObject({ id: `user:${id}`, content: 'new message' });
     expect(view.busy).toBe(true);
   });
+});
+
+it('retries unconfirmed guidance with the same ID and turn, then reconciles the server queue', async () => {
+  vi.mocked(api.guide).mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce({ accepted: true, queued_seq: 3 });
+  render('one'); await Promise.resolve(); render('one');
+  const stream = initialize('one', 2, true, []); stream.ready(2);
+  expect(render('one').guide('change direction', ['pic'], ['file'])).toBe(true);
+  await Promise.resolve();
+  const local = render('one').guidanceOutbox[0];
+  expect(render('one').outbox).toEqual([]);
+  expect(local).toMatchObject({ runId: 'run-one', retry: true });
+  render('one').retryMessage(local.id);
+  expect(api.guide).toHaveBeenCalledTimes(2);
+  expect(api.guide).toHaveBeenLastCalledWith('one', local.id, 'run-one', 'change direction', ['pic'], ['file']);
+  stream.events([{ type: 'guidance.queued', seq: 3, messageId: local.id, content: 'change direction' }]);
+  await Promise.resolve();
+  expect(render('one').guidanceOutbox).toEqual([]);
+  expect(render('one').guidance).toMatchObject([{ messageId: local.id }]);
+  expect(api.send).not.toHaveBeenCalled();
+});
+
+it('does not hide a card until SSE confirms withdrawal, and disables duplicate actions', async () => {
+  let confirm!: (reply: { withdrawn: boolean }) => void;
+  vi.mocked(api.withdrawGuidance).mockImplementationOnce(() => new Promise(resolve => { confirm = resolve; }));
+  render('one'); await Promise.resolve(); render('one');
+  const stream = initialize('one', 2, true, [{ messageId: 'g', content: 'Queued' }]); stream.ready(2);
+  const operation = render('one').withdrawGuidance('g');
+  void render('one').expediteGuidance('g');
+  expect(api.expediteGuidance).not.toHaveBeenCalled();
+  confirm({ withdrawn: true }); await operation;
+  expect(render('one').guidance).toHaveLength(1);
+  expect(render('one').guidanceActions?.has('g')).toBe(true);
+  stream.events([{ type: 'guidance.withdrawn', seq: 3, messageId: 'g' }]);
+  expect(render('one').guidance).toEqual([]);
+  expect(render('one').guidanceActions?.has('g')).toBe(false);
+});
+
+
+it('preserves rejected guidance and never silently sends it in another turn', async () => {
+  vi.mocked(api.guide).mockRejectedValueOnce(new ApiError('本轮已结束', 409));
+  vi.mocked(api.send).mockResolvedValueOnce({ accepted: true });
+  render('one'); await Promise.resolve(); render('one');
+  const stream = initialize('one', 2, true, []); stream.ready(2);
+  expect(render('one').guide('new question', [], [])).toBe(true);
+  await Promise.resolve();
+  const rejected = render('one').guidanceOutbox[0];
+  expect(rejected).toMatchObject({ rejected: true, retry: false });
+  render('one').sendRejected(rejected.id);
+  expect(api.send).not.toHaveBeenCalled();
+  stream.events([{ type: 'turn.completed', seq: 3, runId: 'run-one' }]);
+  render('one').sendRejected(rejected.id);
+  expect(api.send).toHaveBeenCalledExactlyOnceWith('one', 'new question', [], [], expect.any(String));
+  expect(render('one').outbox[0].id).not.toEqual(rejected.id);
+});
+
+it('treats an already-delivered urgent request as silent synchronization', async () => {
+  vi.mocked(api.expediteGuidance).mockResolvedValueOnce({ accepted: true, already_applied: true });
+  render('one'); await Promise.resolve(); render('one');
+  const stream = initialize('one', 2, true, [{ messageId: 'g', content: 'Queued' }]); stream.ready(2);
+  await render('one').expediteGuidance('g');
+  stream.events([{ type: 'guidance.applied', seq: 3, messageId: 'g', content: 'Queued' }]);
+  expect(render('one').guidance).toEqual([]);
+  expect(render('one').error).toBeNull();
+  expect(render('one').guidanceActions?.has('g')).toBe(false);
 });

@@ -12,14 +12,13 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, Strict
 
 from ..core.session_registry import SessionRegistry
 from ..core.session_runtime import MessageIdConflict, SessionRuntime, SessionBusy
+from ..core.steering import GuidanceConflict
 from ..tools.questions import QuestionConflict, QuestionNotFound
 from ..model.discovery import refresh_catalog
 from ..agentsessionstate.commands import SwitchModel
-from ..agentsessionstate.input import UserInput
 from .images import image_router
 from .files import file_router
 from .workspace_files import workspace_file_router
-from ..storage.files import FileStore
 from .events import MuxStreamingResponse, mux_session_events, session_events
 from .history import history_page
 from .shutdown import shutdown_signals
@@ -57,6 +56,9 @@ class UpdateSessionRequest(BaseModel):
 
 
 class GuidanceRequest(MessagePayload):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str = Field(min_length=1, max_length=128)
     message_id: str = Field(min_length=1, max_length=128)
 
 
@@ -94,6 +96,7 @@ registry = SessionRegistry()
 session_store = registry.store
 
 
+@app.exception_handler(GuidanceConflict)
 @app.exception_handler(MessageIdConflict)
 @app.exception_handler(SessionBusy)
 @app.exception_handler(ValueError)
@@ -101,7 +104,7 @@ session_store = registry.store
 async def business_error(request: Request, exc: Exception):
     missing = isinstance(exc, FileNotFoundError)
     detail = "Session not found" if missing and str(exc) == request.path_params.get("session_id") else str(exc)
-    conflict = isinstance(exc, (SessionBusy, MessageIdConflict))
+    conflict = isinstance(exc, (SessionBusy, MessageIdConflict, GuidanceConflict))
     return JSONResponse(status_code=404 if missing else 409 if conflict else 400, content={"detail": detail})
 
 
@@ -248,9 +251,18 @@ def send(session_id: str, message: SendMessageRequest):
 
 @app.post('/api/sessions/{session_id}/guidance')
 def guide(session_id: str, message: GuidanceRequest):
-    content = FileStore(directory_for(session_id)).format_message(message.content, message.files)
-    runtime(session_id).send(UserInput(content, tuple(message.images)), message.message_id)
-    return {'accepted': True}
+    return runtime(session_id).guide_web(message.message_id, message.run_id,
+                                         message.content, message.images, message.files)
+
+
+@app.delete('/api/sessions/{session_id}/guidance/{message_id:path}')
+def withdraw_guidance(session_id: str, message_id: str):
+    return runtime(session_id).withdraw_guidance(message_id)
+
+
+@app.post('/api/sessions/{session_id}/guidance/{message_id:path}/urgent')
+def urge_guidance(session_id: str, message_id: str):
+    return runtime(session_id).urge_guidance(message_id)
 
 
 @app.post("/api/sessions/{session_id}/control/stop")

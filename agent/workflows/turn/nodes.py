@@ -5,7 +5,6 @@ import uuid
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
-from functools import partial
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 from zoneinfo import ZoneInfo
 
@@ -50,12 +49,14 @@ def prepare_turn(state: TurnState, runtime: Runtime[TurnContext]) -> None:
     current_time = datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds")
     # Guidance accepted during a stopped turn precedes this new prompt.
     # Do not make a later one-character nudge outrank the earlier request.
-    _deliver_inputs(agent, context)
-    agent.apply(message_updates.receive_user(agent.state, value.text, value.images,
-                                            current_time=current_time))
-    receipt = {"clientMessageId": value.client_message_id} if value.client_message_id is not None else {}
-    agent.log.append("turn.started", runId=run_id, prompt=value.text, images=assets,
-                    currentTime=current_time, **receipt)
+    with agent.steering.lock:
+        _deliver_inputs(agent, context)
+        agent.apply(message_updates.receive_user(agent.state, value.text, value.images,
+                                                current_time=current_time))
+        receipt = {"clientMessageId": value.client_message_id} if value.client_message_id is not None else {}
+        agent.log.append("turn.started", runId=run_id, prompt=value.text, images=assets,
+                         currentTime=current_time, **receipt)
+        agent.steering.run_id = run_id
 
 
 @contextmanager
@@ -81,15 +82,16 @@ def model_round(_state: TurnState, runtime: Runtime[TurnContext]) -> Command[Lit
         try:
             return _run_model(agent, step_context, run_id, round_no)
         except RunCancelled:
-            if _turn_stopped(agent, context) or not step_context.cancellation.is_cancelled():
-                raise
-            # Keep streamed text, but never turn partial tool arguments into calls.
-            answer = transitions.execution(agent.state)["answer"]
-            if answer:
-                agent.apply(message_updates.complete_model(agent.state, answer, []))
-            else:
-                agent.apply(transitions.update_execution(agent.state, phase="done"))
-            agent.log.append("model.interrupted", runId=run_id, round=round_no, answer=answer)
+            with agent.steering.lock:
+                if _turn_stopped(agent, context) or not step_context.cancellation.is_cancelled():
+                    raise
+                # Keep streamed text, but never turn partial arguments into calls.
+                answer = transitions.execution(agent.state)["answer"]
+                if answer:
+                    agent.apply(message_updates.complete_model(agent.state, answer, []))
+                else:
+                    agent.apply(transitions.update_execution(agent.state, phase="done"))
+                agent.log.append("model.interrupted", runId=run_id, round=round_no, answer=answer)
             return Command(goto="model_round")
 
 
@@ -110,10 +112,11 @@ def _run_model(agent, context, run_id, round_no):
     reasoning: list[str] = []
     keep_reasoning = model["provider"] == "deepseek" and model["thinking"] == "enabled"
 
-    context.cancellation.raise_if_cancelled()
     agent.steering.acknowledge_corrections()
-    agent.log.append("model.started", runId=run_id, round=round_no)
-    messages, tools = agent.model_request_inputs(agent.state["messages"])
+    with agent.steering.lock:
+        _require_running_step(agent, context)
+        agent.log.append("model.started", runId=run_id, round=round_no)
+        messages, tools = agent.model_request_inputs(agent.state["messages"])
     with closing(stream(
         client,
         model["name"],
@@ -156,33 +159,36 @@ def _run_model(agent, context, run_id, round_no):
             finish_reason = chunk.finish_reason or finish_reason
             usage = chunk.usage or usage
 
-    context.cancellation.raise_if_cancelled()
+    # A halt/urgent action wins if it reaches this boundary before model
+    # completion. After completion, the next tool admission still checks it.
+    with agent.steering.lock:
+        _require_running_step(agent, context)
 
-    if piece := text_buffer.flush():
+        if piece := text_buffer.flush():
+            agent.log.append(
+                "message.delta",
+                durable=False,
+                runId=run_id,
+                round=round_no,
+                text=piece,
+            )
+
+        calls = assembler.finish()
+        full_answer = transitions.execution(agent.state)["answer"]
+        tool_reasoning = "".join(reasoning) if calls else ""
+        agent.apply(message_updates.complete_model(agent.state, full_answer, calls, tool_reasoning))
+
         agent.log.append(
-            "message.delta",
-            durable=False,
+            "model.completed",
             runId=run_id,
             round=round_no,
-            text=piece,
+            finishReason=finish_reason,
+            usage=usage,
+            **({"reasoning_content": tool_reasoning} if tool_reasoning else {}),
         )
 
-    calls = assembler.finish()
-    full_answer = transitions.execution(agent.state)["answer"]
-    tool_reasoning = "".join(reasoning) if calls else ""
-    agent.apply(message_updates.complete_model(agent.state, full_answer, calls, tool_reasoning))
-
-    agent.log.append(
-        "model.completed",
-        runId=run_id,
-        round=round_no,
-        finishReason=finish_reason,
-        usage=usage,
-        **({"reasoning_content": tool_reasoning} if tool_reasoning else {}),
-    )
-
-    agent.control.pending_tools(calls)
-    return Command(update={"calls": calls}, goto="tool_batch" if calls else "finalize")
+        agent.control.pending_tools(calls)
+        return Command(update={"calls": calls}, goto="tool_batch" if calls else "finalize")
 
 
 def tool_batch(state: TurnState, runtime: Runtime[TurnContext]) -> Command[Literal["model_round", "finalize"]]:
@@ -193,14 +199,14 @@ def tool_batch(state: TurnState, runtime: Runtime[TurnContext]) -> Command[Liter
         # Share admission with stop and send; neither can race past this boundary.
         with agent.steering.lock:
             stopped = transitions.after_tools(agent.state) != "submit" and _turn_stopped(agent, context)
+            urgent = not stopped and agent.steering.has_urgent()
             corrected = not stopped and agent.state["role"] == "child" and agent.steering.has_correction()
-            step = None if stopped or corrected else agent.control.start_step("tool")
+            step = None if stopped or urgent or corrected else agent.control.start_step("tool")
         if stopped:
             _cancel_tools(agent, run_id, calls[index:])
             raise RunCancelled()
         if step is None:
-            for pending in calls[index:]:
-                _tool_result(agent, run_id, pending, "[tool skipped] Parent sent a correction.", status="skipped")
+            _skip_tools(agent, run_id, calls[index:], urgent=urgent)
             break
         try:
             with _step_context(agent, context, step) as tool_context:
@@ -209,9 +215,9 @@ def tool_batch(state: TurnState, runtime: Runtime[TurnContext]) -> Command[Liter
             if _turn_stopped(agent, context) or not step.token.is_cancelled():
                 _cancel_tools(agent, run_id, calls[index:])
                 raise
-            _tool_result(agent, run_id, call, "[tool interrupted] Parent sent a correction.", status="interrupted")
-            for pending in calls[index + 1:]:
-                _tool_result(agent, run_id, pending, "[tool skipped] Parent sent a correction.", status="skipped")
+            urgent = agent.steering.has_urgent()
+            _tool_result(agent, run_id, call, f"[tool interrupted] {_interruption_reason(urgent)}", status="interrupted")
+            _skip_tools(agent, run_id, calls[index + 1:], urgent=urgent)
             break
     agent.control.pending_tools([])
     if transitions.after_tools(agent.state) != "submit" and _turn_stopped(agent, context):
@@ -234,7 +240,7 @@ def finalize(_state: TurnState, runtime: Runtime[TurnContext]) -> Command[Litera
         agent.output(report)
         answer = report
     else:
-        if agent.begin_submit(partial(_deliver_inputs, agent), context):
+        if agent.begin_submit(context):
             return Command(goto="model_round")
         decision = completion.decide(agent.state, agent.max_rounds)
         if decision == "remind":
@@ -255,7 +261,10 @@ def finalize(_state: TurnState, runtime: Runtime[TurnContext]) -> Command[Litera
 
 
 def _run_tool(agent, context, run_id, call):
-    agent.log.append("tool.requested", runId=run_id, tool=call.name, callId=call.id, arguments=call.arguments)
+    with agent.steering.lock:
+        if transitions.after_tools(agent.state) != "submit":
+            _require_running_step(agent, context)
+        agent.log.append("tool.requested", runId=run_id, tool=call.name, callId=call.id, arguments=call.arguments)
     if call.name == "bash":
         context = replace(context, on_process=lambda process: agent.log.append(
             "tool.process", runId=run_id, tool=call.name, callId=call.id, process=process,
@@ -287,6 +296,15 @@ def _turn_stopped(agent, context):
     return agent.control.stopped or context.cancellation.is_cancelled()
 
 
+def _interruption_reason(urgent):
+    return "User marked guidance urgent." if urgent else "Parent sent a correction."
+
+
+def _skip_tools(agent, run_id, calls, *, urgent):
+    for call in calls:
+        _tool_result(agent, run_id, call, f"[tool skipped] {_interruption_reason(urgent)}", status="skipped")
+
+
 def _cancel_tools(agent, run_id, calls):
     for call in calls:
         _tool_result(agent, run_id, call, "[tool cancelled] Turn was stopped before this tool completed.")
@@ -299,14 +317,20 @@ def _tool_result(agent, run_id, call, result, images=(), *, status=None):
     agent.apply(message_updates.receive_tool(agent.state, call.id, result, [image["id"] for image in images]))
 
 
-def _deliver_inputs(agent: AgentRuntime, context: ExecutionContext, *, finish=False) -> bool:
-    context.cancellation.raise_if_cancelled()
-    values = agent.steering.take(transitions.execution(agent.state)['id'], finish=finish)
-    if values:
-        agent.apply({"messages": [*agent.state["messages"], *values]})
-        # A submit generated before the new requirements is only a candidate.
-        agent.apply(transitions.update_execution(agent.state, report=None, report_path=None, completion_reminders=0))
-    return bool(values)
+def _require_running_step(agent, context):
+    if _turn_stopped(agent, context):
+        raise RunCancelled()
+
+
+def _deliver_inputs(agent: AgentRuntime, context: ExecutionContext) -> bool:
+    with agent.steering.lock:
+        _require_running_step(agent, context)
+        values = agent.steering.take(transitions.execution(agent.state)['id'])
+        if values:
+            agent.apply({"messages": [*agent.state["messages"], *values]})
+            # A submit generated before the new requirements is only a candidate.
+            agent.apply(transitions.update_execution(agent.state, report=None, report_path=None, completion_reminders=0))
+        return bool(values)
 
 
 def _compact(agent: AgentRuntime, client, provider, vision: bool, context: ExecutionContext) -> None:
