@@ -26,6 +26,9 @@ def plan(state: AgentState, tokens: int, config: dict) -> dict | None:
     while tail > 0 and messages[tail]["role"] == "tool":
         tail -= 1
     protected = {0, *range(first_user, latest_user + 1), *range(tail, tail_end + 1)}
+    # A text summary cannot replace raw video; keep its original attachment reference
+    # so later questions can still inspect the clip, including after a model switch.
+    protected.update(i for i, message in enumerate(messages) if message.get("videos"))
     # Preserve this turn's time snapshot even after guidance becomes the latest user input.
     latest_time = next((i for i in range(len(messages) - 1, -1, -1)
                         if is_time_notice(messages[i])), None)

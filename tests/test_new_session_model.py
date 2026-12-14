@@ -92,7 +92,7 @@ class NewSessionModelTests(unittest.TestCase):
             with patch.object(web, 'registry', SimpleNamespace(catalog=self.catalog)), \
                  patch.object(web, 'refresh_catalog') as refresh:
                 async with web.lifespan(app):
-                    refresh.assert_called_once_with(self.catalog, timeout=2)
+                    refresh.assert_called_once_with(self.catalog, timeout=5)
 
         asyncio.run(startup())
 
@@ -135,6 +135,50 @@ class NewSessionModelTests(unittest.TestCase):
                 runtime.worker.join(5)
             registry.store.database.close()
         self.assertEqual(yaml.safe_load(self.path.read_text())['default_provider'], 'local-offline')
+
+
+class SessionRouteRestoreTests(unittest.TestCase):
+    def test_old_and_explicit_routes_match_runtime_and_web_after_reopen(self):
+        from agent.agentsessionstate.commands import SwitchModel
+
+        source = Path(__file__).resolve().parents[1] / 'agent/model/providers/providers.yaml'
+        model = {'provider': 'gpt', 'name': 'gpt-6.3-astra', 'thinking': 'disabled', 'reasoning_effort': 'high'}
+        with tempfile.TemporaryDirectory() as path:
+            config = replace(load(), providers_file=source, storage_dir=Path(path), mcp={})
+
+            def stop(registry):
+                for runtime in registry.items.values():
+                    runtime.queue.put(None)
+                    runtime.worker.join(5)
+                registry.store.database.close()
+                registry.catalog.close()
+
+            registry = SessionRegistry(config)
+            try:
+                legacy_meta = registry.store.create(model=model).id
+                legacy_event = registry.store.create(model={'provider': 'gpt', 'name': 'gpt-6.2-sol'}).id
+                registry.store.open(legacy_event).events.append('model.changed', new=model)
+                for identifier in (legacy_meta, legacy_event):
+                    runtime = registry.get(identifier)
+                    expected = {**model, 'provider': 'gpt-res'}
+                    self.assertEqual(initialize(runtime, 0)[0]['model'], expected)
+                    self.assertIsNone(runtime._state)
+                    self.assertEqual(runtime.state['model'], expected)
+                explicit = registry.create(model=model).session.id
+                runtime = registry.get(legacy_event)
+                self.assertEqual(runtime.dispatch(SwitchModel('gpt', model['name']))['provider'], 'gpt')
+            finally:
+                stop(registry)
+
+            reopened = SessionRegistry(config)
+            try:
+                for identifier, provider in ((legacy_meta, 'gpt-res'), (legacy_event, 'gpt'), (explicit, 'gpt')):
+                    runtime = reopened.get(identifier)
+                    snapshot, _ = initialize(runtime, 0)
+                    self.assertEqual(snapshot['model'], runtime.state['model'])
+                    self.assertEqual(snapshot['model']['provider'], provider)
+            finally:
+                stop(reopened)
 
 
 if __name__ == '__main__':

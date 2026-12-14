@@ -13,13 +13,13 @@ import yaml
 
 HOP_HEADERS = {b"connection", b"keep-alive", b"proxy-authenticate",
                b"proxy-authorization", b"te", b"trailer", b"transfer-encoding", b"upgrade"}
-ENDPOINTS = {("POST", "chat/completions"), ("GET", "models")}
+GENERATION_ENDPOINTS = {"chat": "chat/completions", "responses": "responses"}
 MAX_BODY_BYTES = 64 * 1024 * 1024
 MAX_CONNECTIONS = 10
 KEEPALIVE_EXPIRY = 24 * 60 * 60
 REPRESENTATION_HEADERS = {b"content-length", b"content-encoding", b"content-md5",
                           b"content-digest", b"repr-digest", b"digest", b"etag"}
-REASONING_FIELDS = ("reasoning_efforts", "default_reasoning_effort")
+MODEL_METADATA_FIELDS = ("reasoning_efforts", "default_reasoning_effort", "dedicated_route")
 
 
 def reasoning_levels(value):
@@ -38,7 +38,7 @@ def reasoning_metadata(name, provider, model):
             if "none" not in levels:
                 levels.insert(0, "none")
             default = "none"
-    if not levels and name == "gpt":
+    if not levels and name != "deepseek":
         fallback = provider.get("reasoning_fallback", {}).get(model["id"], {})
         levels = reasoning_levels(fallback.get("reasoning_efforts"))
         default = fallback.get("default_reasoning_effort")
@@ -56,11 +56,14 @@ def enrich_models(body, name, provider):
     if not isinstance(document, dict) or not isinstance(document.get("data"), list):
         return body
     changed = False
+    model_keys = provider.get("api_key_env_by_model", {})
     for model in document["data"]:
         if not isinstance(model, dict) or not isinstance(model.get("id"), str) or not model["id"]:
             continue
-        current = {key: model[key] for key in REASONING_FIELDS if key in model}
+        current = {key: model[key] for key in MODEL_METADATA_FIELDS if key in model}
         metadata = reasoning_metadata(name, provider, model)
+        if provider.get("dedicated_route") is True or model["id"] in model_keys:
+            metadata["dedicated_route"] = True
         if current != metadata:
             changed = True
             for key in current:
@@ -84,6 +87,14 @@ class Gateway:
             if (url.scheme not in {"http", "https"} or not url.host
                     or url.userinfo or url.query or url.fragment):
                 raise ValueError("provider base_url must be a fixed HTTP(S) URL without credentials/query/fragment")
+            if provider.get("protocol", "chat") not in GENERATION_ENDPOINTS:
+                raise ValueError("protocol must be chat or responses")
+            model_keys = provider.get("api_key_env_by_model", {})
+            if not isinstance(model_keys, dict) or any(
+                not isinstance(model, str) or not model.strip() or not isinstance(env, str)
+                or not env.isascii() or not env.isidentifier() for model, env in model_keys.items()
+            ):
+                raise ValueError("api_key_env_by_model must map model IDs to environment variable names")
         self.client = client or httpx.AsyncClient(
             trust_env=False, follow_redirects=False,
             limits=httpx.Limits(max_connections=MAX_CONNECTIONS,
@@ -116,13 +127,19 @@ class Gateway:
             await error(404, "Unknown model gateway route")
             return
         name, _, endpoint = parts
-        if (scope["method"], endpoint) not in ENDPOINTS:
-            await error(404, "Only chat/completions and models are available")
-            return
         provider = self.providers[name]
+        method = scope["method"]
+        generation = endpoint == GENERATION_ENDPOINTS[provider.get("protocol", "chat")]
+        # Older clients still share /gpt; explicit routes each accept just one protocol.
+        legacy_responses = name == "gpt" and "protocol" not in provider and endpoint == "responses"
+        if not ((method == "GET" and endpoint == "models") or (method == "POST" and (generation or legacy_responses))):
+            await error(404, "Unsupported model gateway route")
+            return
         key_env = provider.get("api_key_env")
+        model_keys = (provider.get("api_key_env_by_model", {})
+                      if endpoint in {"chat/completions", "responses"} else {})
         key = os.environ.get(key_env, "") if key_env else ""
-        if not provider.get("enabled", True) or not key:
+        if not provider.get("enabled", True) or (not model_keys and not key):
             await error(503, f"Model provider {name} is unavailable")
             return
 
@@ -137,6 +154,21 @@ class Gateway:
                 return
             if not event.get("more_body", False):
                 break
+
+        if model_keys:
+            try:
+                payload = json.loads(body)
+                model = payload.get("model") if isinstance(payload, dict) else None
+            except (ValueError, RecursionError):
+                model = None
+            if not isinstance(model, str) or not model.strip():
+                await error(400, "Generation request must contain a model ID")
+                return
+            if model in model_keys:
+                key = os.environ.get(model_keys[model], "")
+            if not key:
+                await error(503, f"Model provider {name} is unavailable for the requested model")
+                return
 
         # Watch disconnects even while the upstream has not returned headers yet.
         async def disconnected():
@@ -159,7 +191,7 @@ class Gateway:
                         for item in value.split(b",") if item.strip()
                     }
                     if endpoint == "models" and response.status_code == 200:
-                        # Buffer only the list response; chat streams straight through.
+                        # Buffer only the list response; generation streams straight through.
                         raw = await response.aread()
                         enriched = enrich_models(raw, name, provider)
                         extra_headers = []

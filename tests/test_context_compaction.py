@@ -320,7 +320,7 @@ class CompactionRuntimeTests(unittest.TestCase):
 
     def test_stop_during_summary_keeps_messages_and_publishes_cancelled(self):
         entered = threading.Event()
-        def summary(*args):
+        def summary(*args, **kwargs):
             context = args[-1]
             stopped = threading.Event()
             remove = context.cancellation.add_callback(stopped.set)

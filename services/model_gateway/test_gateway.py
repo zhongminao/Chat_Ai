@@ -89,6 +89,124 @@ class GatewayTests(GatewayTestCase):
             self.assertEqual(request.content, body)
             self.assertEqual((status, output), (200, b"data: ok\n\n"))
 
+    async def test_exact_model_key_only_changes_chat_authorization(self):
+        gateway = self.gateway()
+        gateway.providers["gpt"]["api_key_env_by_model"] = {"gpt-6.3-astra": "GPT63_API_KEY"}
+        with patch.dict(os.environ, {"GPT63_API_KEY": "test-dedicated"}):
+            for model, key in [("gpt-6.3-astra", "test-dedicated"),
+                               ("gpt-6.2-astra", "test-gpt"),
+                               ("gpt-6.3-astra-variant", "test-gpt")]:
+                self.response = httpx.Response(200, stream=Chunks([b"data: ok\n\n"]))
+                body = json.dumps({"model": model, "stream": True, "reasoning_effort": "high"}).encode()
+                self.assertEqual((await self.result(gateway=gateway, body=body))[0], 200)
+                self.assertEqual(self.requests[-1].headers["authorization"], f"Bearer {key}")
+                self.assertEqual(self.requests[-1].content, body)
+                self.assertEqual(str(self.requests[-1].url), "https://gpt.invalid/v1/chat/completions")
+            self.response = httpx.Response(200, json={"data": [{"id": "other"}]})
+            status, body, _ = await self.result(gateway=gateway, path="/gpt/v1/models", method="GET")
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)["data"], [{"id": "other"}])
+            self.assertEqual(self.requests[-1].headers["authorization"], "Bearer test-gpt")
+
+    async def test_dedicated_key_never_falls_back_and_disabled_route_stays_closed(self):
+        gateway = self.gateway()
+        gateway.providers["gpt"]["api_key_env_by_model"] = {"gpt-6.3-astra": "GPT63_API_KEY"}
+        body = b'{"model":"gpt-6.3-astra"}'
+        with patch.dict(os.environ, {"GPT63_API_KEY": ""}):
+            self.assertEqual((await self.result(gateway=gateway, body=body))[0], 503)
+            self.assertEqual(self.requests, [])
+        with patch.dict(os.environ, {"GPT63_API_KEY": "test-dedicated", "GPT_API_KEY": ""}):
+            self.response = httpx.Response(401, stream=Chunks([b"denied"]))
+            status, output, _ = await self.result(gateway=gateway, body=body)
+            self.assertEqual((status, output), (401, b"denied"))
+            self.assertEqual(len(self.requests), 1)
+            self.assertEqual(self.requests[0].headers["authorization"], "Bearer test-dedicated")
+            self.assertEqual((await self.result(gateway=gateway, body=b'{"model":"other"}'))[0], 503)
+            gateway.providers["gpt"]["enabled"] = False
+            self.assertEqual((await self.result(gateway=gateway, body=body))[0], 503)
+            self.assertEqual(len(self.requests), 1)
+
+    async def test_model_key_config_rejects_invalid_payloads_without_forwarding(self):
+        gateway = self.gateway()
+        gateway.providers["gpt"]["api_key_env_by_model"] = {"gpt-6.3-astra": "GPT63_API_KEY"}
+        for body in (b'{', b'[]', b'{}', b'{"model":42}', b'{"model":""}', b'\xff'):
+            self.assertEqual((await self.result(gateway=gateway, body=body))[0], 400)
+        self.assertEqual(self.requests, [])
+
+    async def test_gpt_responses_forwards_inline_video_and_sse_with_model_key(self):
+        gateway = self.gateway()
+        gateway.providers["gpt"]["api_key_env_by_model"] = {"gpt-6.3-astra": "GPT63_API_KEY"}
+        path = "/gpt/v1/responses"
+        body = json.dumps({"model": "gpt-6.3-astra", "stream": True, "store": False,
+                           "input": [{"role": "user", "content": [
+                               {"type": "input_video", "video_url": "data:video/mp4;base64,AAAA"}]}]}).encode()
+        frames = [b'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"ok"}\n\n',
+                  b'event: response.completed\ndata: {"type":"response.completed"}\n\n']
+        self.response = httpx.Response(200, stream=Chunks(frames), headers={"content-type": "text/event-stream"})
+        with patch.dict(os.environ, {"GPT63_API_KEY": "test-dedicated"}):
+            status, output, sent = await self.result(gateway=gateway, path=path, body=body,
+                headers=[(b"content-type", b"application/json"), (b"accept", b"text/event-stream")])
+        self.assertEqual((status, output), (200, b"".join(frames)))
+        self.assertEqual(dict(sent[0]["headers"])[b"content-type"], b"text/event-stream")
+        request = self.requests[0]
+        self.assertEqual(str(request.url), "https://gpt.invalid/v1/responses")
+        self.assertEqual(request.headers["authorization"], "Bearer test-dedicated")
+        self.assertEqual(request.headers["accept"], "text/event-stream")
+        self.assertEqual(request.content, body)
+        with patch.dict(os.environ, {"GPT63_API_KEY": ""}):
+            self.assertEqual((await self.result(gateway=gateway, path=path, body=body))[0], 503)
+            self.assertEqual(len(self.requests), 1)
+            self.response = httpx.Response(200, stream=Chunks([b'{"status":"completed"}']))
+            ordinary = b'{"model":"other","input":"test"}'
+            self.assertEqual((await self.result(gateway=gateway, path=path, body=ordinary))[0], 200)
+            self.assertEqual(self.requests[-1].headers["authorization"], "Bearer test-gpt")
+        before = len(self.requests)
+        for rejected_path, method in [("/deepseek/v1/responses", "POST"), (path, "GET"),
+                                      (path + "/resp_123", "DELETE"), ("/gpt/v1/files", "POST")]:
+            self.assertEqual((await self.result(gateway=gateway, path=rejected_path, method=method))[0], 404)
+        with patch("gateway.MAX_BODY_BYTES", 1):
+            self.assertEqual((await self.result(gateway=gateway, path=path, body=body))[0], 413)
+        self.assertEqual(len(self.requests), before)
+
+    async def test_split_routes_use_separate_keys_for_catalog_and_generation(self):
+        config = yaml.safe_load(Path(__file__).with_name("config.example.yaml").read_text())
+        gateway = self.gateway(config["providers"])
+        body = b'{"model":"gpt-6.3-astra","stream":true}'
+        model_list = b'{"data":[{"id":"gpt-6.3-astra"}]}'
+
+        with patch.dict(os.environ, {"GPT63_API_KEY": "test-dedicated"}):
+            for route, endpoint, key, dedicated in (
+                ("gpt-chat", "chat/completions", "test-gpt", False),
+                ("gpt-res", "responses", "test-dedicated", True),
+            ):
+                base = f"/{route}/v1"
+                self.response = httpx.Response(200, stream=Chunks([model_list]))
+                status, output, _ = await self.result(gateway=gateway, path=f"{base}/models", method="GET")
+                self.assertEqual(status, 200)
+                entry, = json.loads(output)["data"]
+                self.assertEqual(entry["id"], "gpt-6.3-astra")
+                self.assertIs(entry.get("dedicated_route", False), dedicated)
+                self.assertEqual(self.requests[-1].headers["authorization"], f"Bearer {key}")
+                self.assertEqual(self.requests[-1].url.path, "/v1/models")
+
+                self.response = httpx.Response(200, stream=Chunks([b"data: ok\n\n"]))
+                self.assertEqual((await self.result(gateway=gateway, path=f"{base}/{endpoint}", body=body))[0], 200)
+                self.assertEqual(self.requests[-1].headers["authorization"], f"Bearer {key}")
+                self.assertEqual(self.requests[-1].url.path, f"/v1/{endpoint}")
+                self.assertEqual(self.requests[-1].content, body)
+                wrong = "chat/completions" if dedicated else "responses"
+                self.assertEqual((await self.result(gateway=gateway, path=f"{base}/{wrong}", body=body))[0], 404)
+        self.assertEqual(len(self.requests), 4)
+
+        with patch.dict(os.environ, {"GPT63_API_KEY": ""}):
+            for endpoint, method in (("models", "GET"), ("responses", "POST")):
+                self.assertEqual((await self.result(gateway=gateway, path=f"/gpt-res/v1/{endpoint}",
+                                                    method=method, body=body))[0], 503)
+            self.response = httpx.Response(200, stream=Chunks([model_list]))
+            self.assertEqual((await self.result(gateway=gateway, path="/gpt-chat/v1/models", method="GET"))[0], 200)
+            self.assertEqual(self.requests[-1].headers["authorization"], "Bearer test-gpt")
+        self.assertEqual(len(self.requests), 5)
+
     async def test_stream_chunks_are_forwarded_before_completion_and_closed(self):
         first = asyncio.Event()
         release = asyncio.Event()
@@ -249,18 +367,29 @@ class ModelDiscoveryTests(GatewayTestCase):
         self.assertEqual(int(dict(sent[0]["headers"])[b"content-length"]), len(body))
         return json.loads(body), dict(sent[0]["headers"])
 
+    async def test_model_list_labels_configured_routes_without_probing_or_exposing_keys(self):
+        gateway = self.configured_gateway()
+        gateway.providers["gpt"]["api_key_env_by_model"] = {"dedicated": "GPT63_API_KEY", "unlisted": "OTHER_KEY"}
+        payload = {"data": [{"id": "dedicated", "dedicated_route": False},
+                            {"id": "ordinary", "dedicated_route": True}]}
+        with patch.dict(os.environ, {"GPT63_API_KEY": "", "OTHER_KEY": "test-secret"}):
+            actual, _ = await self.discover(gateway, "gpt", payload)
+        self.assertEqual(actual, {"data": [{"id": "dedicated", "dedicated_route": True}, {"id": "ordinary"}]})
+
     async def test_gpt_example_fallback_only_for_discovered_models(self):
         gateway = self.configured_gateway()
         expected = {
             "gpt-6.2-sol": "high", "gpt-6-sol": "high", "gpt-6.1-sol": "medium",
             "gpt-6-astra": "medium", "gpt-6.1-terra": "medium", "gpt-5.6-sol": "medium",
             "gpt-5.6-terra": "medium", "gpt-6.2-astra": "medium", "codex-auto-review": "medium",
+            "gpt-6.3-astra": "medium",
         }
         self.assertEqual(set(gateway.providers["gpt"]["reasoning_fallback"]), set(expected))
         payload = {"object": "list", "data": [{"id": model, "owned_by": "upstream"} for model in expected]}
         actual, _ = await self.discover(gateway, "gpt", payload)
         self.assertEqual(actual, {"object": "list", "data": [
-            {"id": model, "owned_by": "upstream", "reasoning_efforts": ["low", "medium", "high", "xhigh"],
+            {"id": model, "owned_by": "upstream", "reasoning_efforts": ["low", "medium", "high", "xhigh"]
+             + (["max"] if model == "gpt-6.3-astra" else []),
              "default_reasoning_effort": default} for model, default in expected.items()
         ]})
         # A fresh call sees additions/removals and lets advertised metadata supersede local fallback.

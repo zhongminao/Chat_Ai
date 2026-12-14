@@ -37,7 +37,8 @@ def _restore(events: list[dict], initial: list[dict], *, tool_names=True, runtim
     for event in events:
         kind = event["type"]
         if kind == 'guidance.applied':
-            messages.append(build_user_message(event['content'], [i['id'] for i in event.get('images', [])]))
+            messages.append(build_user_message(event['content'], [i['id'] for i in event.get('images', [])],
+                                               videos=event.get('videos', ())))
         elif kind == 'mailbox.correction' and runtime_notices:
             messages.append(correction_message(event['senderId'], event['content']))
         elif kind == 'mailbox.notified' and runtime_notices:
@@ -49,7 +50,7 @@ def _restore(events: list[dict], initial: list[dict], *, tool_names=True, runtim
             images = [image["id"] for image in event.get("images", [])]
             if runtime_notices and event.get("currentTime"):
                 messages.append(time_notice(event["currentTime"]))
-            messages.append(build_user_message(event["prompt"], images))
+            messages.append(build_user_message(event["prompt"], images, videos=event.get("videos", ())))
         elif kind == "model.started":
             text = []
             assembler = ToolCallAssembler()

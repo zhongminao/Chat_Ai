@@ -54,6 +54,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Type', 'text/event-stream')
             self.send_header('Connection', 'close')
             self.end_headers()
+            if mode == 'responses':
+                self.server.received = (self.path, body)
+                for event in [{'type': 'response.output_text.delta', 'delta': 'OK'},
+                              {'type': 'response.completed', 'response': {'status': 'completed', 'output': []}}]:
+                    self.wfile.write(('data: ' + json.dumps(event) + '\n\n').encode())
+                self.wfile.flush()
+
             if mode == 'partial':
                 chunk = {'id': 'test', 'object': 'chat.completion.chunk', 'created': 0, 'model': 'test',
                          'choices': [{'index': 0, 'delta': {'content': 'partial'}, 'finish_reason': None}]}
@@ -147,6 +154,37 @@ class ModelHttpClientTests(unittest.TestCase):
                         task.result(2)
                     self.assertTrue(closed.is_set())
                     self.server.release.set()
+
+    def test_responses_stream_preserves_inline_video_wire_payload(self):
+        self.server.mode = 'responses'
+        self.server.release.set()
+        request = ModelHttpClient(api_key='test', base_url=self.url.replace('/v1', '/gpt/v1'))
+        options = {'model': 'test', 'store': False, 'stream': True, 'input': [{'role': 'user', 'content': [
+            {'type': 'input_video', 'video_url': 'data:video/mp4;base64,AAAA'}]}]}
+        try:
+            events = list(request.stream_responses(options))
+            self.assertEqual(self.server.received, ('/gpt/v1/responses', options))
+            self.assertEqual(events[0], {'type': 'response.output_text.delta', 'delta': 'OK'})
+            self.assertEqual(events[1]['type'], 'response.completed')
+        finally:
+            request.close()
+
+    def test_responses_waiting_for_headers_can_be_cancelled(self):
+        token = CancellationToken()
+
+        def request():
+            client = ModelHttpClient(api_key='test', base_url=self.url)
+            try:
+                return list(client.stream_responses({'model': 'test', 'stream': True}, ExecutionContext(token)))
+            finally:
+                client.close()
+
+        with ThreadPoolExecutor(1) as pool:
+            task = pool.submit(request)
+            self.assertTrue(self.server.entered.wait(3))
+            token.cancel()
+            with self.assertRaises(RunCancelled):
+                task.result(2)
 
     def test_network_error_without_stop_remains_failure(self):
         self.server.mode = 'error'

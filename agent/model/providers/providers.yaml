@@ -3,14 +3,20 @@ default_provider: gpt
 
 providers:
   gpt:
-    display_name: GPT (passion8.cc)
+    display_name: GPT (passion8.cc/chat)
     api_key_default: gateway
-    base_url: http://127.0.0.1:18100/gpt/v1
+    base_url: http://127.0.0.1:18100/gpt-chat/v1
     base_url_env: CHAT_AI_GPT_BASE_URL
     api_key_env: CHAT_AI_GPT_API_KEY
     default_model: gpt-6.2-sol
+    # 仅在恢复旧会话时，把此前使用专用 Key 的 6.3 保留在专用线路。
+    restore_model_routes:
+      gpt-6.3-astra: gpt-res
     # 模型 ID -> 人工覆盖；不维护发现的全量列表。
     models:
+      gpt-6.3-astra:
+        vision: true
+        video: false
       gpt-6.2-sol:
         # /models 未声明视觉；已用真实图像输入验证。
         vision: true
@@ -26,6 +32,20 @@ providers:
         vision: true
       gpt-5.6-terra:
         vision: true
+  gpt-res:
+    adapter: gpt
+    display_name: GPT (passion8.cc/res)
+    api_key_default: gateway
+    base_url: http://127.0.0.1:18100/gpt-res/v1
+    base_url_env: CHAT_AI_GPT_RES_BASE_URL
+    api_key_env: CHAT_AI_GPT_RES_API_KEY
+    default_model: gpt-6.3-astra
+    defaults:
+      protocol: responses
+    models:
+      gpt-6.3-astra:
+        vision: true
+        video: true
   deepseek:
     display_name: DeepSeek
     api_key_default: gateway

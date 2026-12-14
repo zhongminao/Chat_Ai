@@ -83,7 +83,9 @@ class SessionRuntime:
             target = catalog.resolve(command.provider, command.model, reasoning_effort=command.reasoning_effort)
             old = self.state['model']
             self.apply(transitions.switch_model(self.state, target.as_dict()))
-            self.session.events.append('model.changed', old=old, new=self.state['model'])
+            routes = catalog.providers.get(command.provider, {}).get("restore_model_routes", {})
+            route = {"modelRouteExplicit": True} if command.model in routes else {}
+            self.session.events.append('model.changed', old=old, new=self.state['model'], **route)
             return self.state['model']
 
     @property
@@ -107,11 +109,11 @@ class SessionRuntime:
                 raise ValueError("Child sessions are read-only; delegate another task instead")
             if self.closed or self.busy:
                 raise SessionBusy("This session is closed or already running")
-            content = FileStore(self.session.directory).format_message(content, files)
-            value = UserInput(content, tuple(images))
+            content, attachments = FileStore(self.session.directory).prepare_message(content, files)
             # Resolve without taking the agent/registry lock under the session lock.
-            identifiers = tuple(self.session.images.get(image)["id"] for image in value.images)
-            value = UserInput(content, identifiers, client_message_id=identifier)
+            identifiers = tuple(self.session.images.get(image)["id"] for image in images)
+            value = UserInput(content, identifiers, client_message_id=identifier,
+                              videos=FileStore.video_ids(attachments))
             if receipt := self._web_receipts.reserve(identifier, fingerprint):
                 return self._web_ack(identifier, fingerprint, receipt)
             self.start(value)
@@ -150,7 +152,8 @@ class SessionRuntime:
             formatted, attachments = FileStore(self.session.directory).prepare_message(content, files)
             draft = {'content': content, 'files': attachments}
             assets = [self.session.images.get(image) for image in images]
-            value = UserInput(formatted, tuple(asset['id'] for asset in assets))
+            value = UserInput(formatted, tuple(asset['id'] for asset in assets),
+                              videos=FileStore.video_ids(attachments))
             sequence = self.steering.add(identifier, value, assets, run_id=run_id, fingerprint=fingerprint, draft=draft)
         self._wake_watch()
         return {'accepted': True, 'queued_seq': sequence}

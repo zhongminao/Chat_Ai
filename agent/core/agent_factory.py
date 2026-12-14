@@ -18,9 +18,12 @@ def build_state(config, metadata: dict, records: list[dict], workspace, catalog=
     role = "child" if metadata.get("parent_session_id") else "main"
     catalog = catalog or ModelCatalog(config.providers_file)
     model = metadata.get("model") or catalog.default().as_dict()
+    explicit_route = metadata.get("modelRouteExplicit", False)
     for event in records:
         if event["type"] == "model.changed":
             model = event["new"]
+            explicit_route = event.get("modelRouteExplicit", False)
+    model = catalog.restore_route(model, explicit=explicit_route)
     target = catalog.resolve(model["provider"], model["name"])
     if "reasoning_effort" in model:
         target = replace(target, reasoning_effort=model["reasoning_effort"])

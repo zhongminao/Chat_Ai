@@ -153,6 +153,7 @@ class ModelDiscoveryTests(unittest.TestCase):
              patch("agent.model.discovery.get_json", side_effect=lambda url, *_: responses[url]) as fetch:
             groups = web.models()["models"]
         self.assertCountEqual([c.args[0] for c in fetch.call_args_list], list(responses))
+        self.assertTrue(all(c.args[2] == 5 for c in fetch.call_args_list))
         expected = {
             "gpt": {"sol": True, "with-vision": True, "force-off": False, "no-vision": False, "unknown": False},
             "deepseek": {"flash": True, "pro": False},
@@ -166,6 +167,72 @@ class ModelDiscoveryTests(unittest.TestCase):
         options = self.catalog.model_options("gpt", "with-vision")
         self.assertEqual(options["input_modalities"], ["text", "image"])
         self.assertNotIn("input_modalities", self.catalog.model_options("gpt", "unknown"))
+
+    def test_video_is_per_model_and_requires_a_compatible_protocol(self):
+        self.config["providers"]["gpt"]["models"].update({
+            "future-native": {"protocol": "responses", "video": True},
+            "discover-native": {"protocol": "responses"},
+            "disable-native": {"protocol": "responses", "video": False},
+            "responses-text": {"protocol": "responses"},
+            "chat-metadata-only": {},
+        })
+        self.save()
+        raw = {"data": [{"id": "future-native", "supported_endpoint_types": ["openai-response"]},
+                        {"id": "unconfigured-responses-only", "supported_endpoint_types": ["openai-response"]},
+                        {"id": "discover-native", "input_modalities": [" Video "]},
+                        {"id": "disable-native", "video": True},
+                        {"id": "responses-text"},
+                        {"id": "chat-metadata-only", "video": True}]}
+        with patch.object(web, "registry", SimpleNamespace(catalog=self.catalog)), \
+             patch("agent.model.discovery.get_json", return_value=raw):
+            models = next(g["models"] for g in web.models()["models"] if g["provider"] == "gpt")
+        self.assertNotIn("unconfigured-responses-only", {row["id"] for row in models})
+        self.assertEqual({row["id"] for row in models if row.get("video")},
+                         {"future-native", "discover-native"})
+        self.assertEqual(self.catalog.protocol({"provider": "gpt", "name": "responses-text"}), "responses")
+        self.assertEqual(self.catalog.protocol({"provider": "gpt", "name": "chat-metadata-only"}), "chat_completions")
+
+    def test_split_gpt_groups_keep_same_id_separate_if_dedicated_discovery_fails(self):
+        source = Path(__file__).resolve().parents[1] / "agent/model/providers/providers.yaml"
+        providers = yaml.safe_load(source.read_text())["providers"]
+        self.config["providers"] = {name: providers[name] for name in ("gpt", "gpt-res")}
+        self.save()
+        model = "gpt-6.3-astra"
+        down = False
+
+        def response(url, key, timeout):
+            dedicated = url.endswith("/gpt-res/v1/models")
+            if dedicated and down:
+                raise OSError("dedicated unavailable")
+            self.assertIn(url, ("http://test.invalid/gpt-chat/v1/models", "http://test.invalid/gpt-res/v1/models"))
+            self.assertEqual(key, "res-client" if dedicated else "chat-client")
+            return {"data": [{"id": model, "dedicated_route": dedicated, "video": True,
+                              "reasoning_efforts": ["low", "medium"], "default_reasoning_effort": "medium"}]}
+
+        with patch.dict("os.environ", {"CHAT_AI_GPT_BASE_URL": "http://test.invalid/gpt-chat/v1",
+                                      "CHAT_AI_GPT_RES_BASE_URL": "http://test.invalid/gpt-res/v1",
+                                      "CHAT_AI_GPT_API_KEY": "chat-client", "CHAT_AI_GPT_RES_API_KEY": "res-client"}), \
+             patch.object(web, "registry", SimpleNamespace(catalog=self.catalog)), \
+             patch("agent.model.discovery.get_json", side_effect=response):
+            groups = web.models()["models"]
+            self.assertEqual([(g["provider"], [m["id"] for m in g["models"]]) for g in groups],
+                             [("gpt", [model]), ("gpt-res", [model])])
+            for group, dedicated in zip(groups, (False, True), strict=True):
+                entry, = group["models"]
+                self.assertTrue(entry["vision"])
+                self.assertIs(entry.get("video", False), dedicated)
+                self.assertIs(entry.get("dedicated_route", False), dedicated)
+                self.assertEqual(self.catalog.resolve(group["provider"], model, reasoning_effort="low").reasoning_effort, "low")
+            down = True
+            self.assertEqual(web.models()["models"], groups[:1])
+
+    def test_model_api_passes_dedicated_route_flag_without_renaming_model(self):
+        raw = {"data": [{"id": "sol", "dedicated_route": True}, {"id": "ordinary", "dedicated_route": "yes"}]}
+        with patch.object(web, "registry", SimpleNamespace(catalog=self.catalog)), \
+             patch("agent.model.discovery.get_json", return_value=raw):
+            models = next(g["models"] for g in web.models()["models"] if g["provider"] == "gpt")
+        self.assertEqual([(row["id"], row["name"], row.get("dedicated_route")) for row in models],
+                         [("sol", "sol", True), ("ordinary", "ordinary", None)])
 
     def test_web_startup_queries_without_changing_provider_file(self):
         import asyncio

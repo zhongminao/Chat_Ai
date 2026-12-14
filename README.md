@@ -114,7 +114,7 @@ MCP 配置统一使用上述结构，不再接受直接写 URL 字符串的旧�
 - `providers.<名称>.defaults` 保存 `thinking`、`vision` 等通用策略；`providers.<名称>.models` 仅保存按模型 ID 配置的覆盖项，不是在线模型清单。
 - GPT 和 DeepSeek 可通过仓库中的[独立 API 模型网关](services/model_gateway/README.md)连接。网关独立安装、启动和更新，`chat_ai` 不负责启动它。本地模型仍使用原 OpenAI 兼容地址；不需要迁移本地模型服务或 KVM 网关。
 
-刷新时，每个供应商只发一次 `GET /models`。模型是否在线、可选推理等级 `reasoning_efforts`、默认等级 `default_reasoning_effort` 都来自这份响应，应用不再维护等级表。缺少等级的在线模型仍可选择；仅有多个可选等级时显示滑条。会话内选择写入 `model.changed`，浏览器也按模型记忆偏好。部署在非默认端口时，可用 `CHAT_AI_GPT_BASE_URL` 和 `CHAT_AI_DEEPSEEK_BASE_URL` 覆盖应用连接地址。
+刷新时，每个供应商只发一次 `GET /models`。模型是否在线、可选推理等级 `reasoning_efforts`、默认等级 `default_reasoning_effort` 都来自这份响应，应用不再维护等级表。缺少等级的在线模型仍可选择；仅有多个可选等级时显示滑条。会话内选择写入 `model.changed`，浏览器也按模型记忆偏好。部署在非默认端口时，可用 `CHAT_AI_GPT_BASE_URL`、`CHAT_AI_GPT_RES_BASE_URL` 和 `CHAT_AI_DEEPSEEK_BASE_URL` 覆盖应用连接地址。
 
 视觉能力从同一次 `/models` 响应读取：优先采用明确的布尔 `vision`，否则看 `input_modalities` 是否包含 `image`；图片输出或生图接口不等于支持图片输入。没有声明时默认不启用，可通过 `providers.yaml` 的 `vision` 人工覆盖。GPT 上游目前没有声明输入类型，已用图像输入验证的 `gpt-6.2-sol` 在本配置中显式启用。应用的 `/api/models` 返回生效后的 `vision`，和读图工具用的是同一规则。
 
@@ -127,6 +127,23 @@ MCP 配置统一使用上述结构，不再接受直接写 URL 字符串的旧�
 刷新期间保留已有模型列表，完成后替换；初次加载显示等待提示。仅无可用模型时显示模型列表刷新按钮，空列表显示“无可用模型”。接口离线或返回空列表时隐藏对应空分组，人工配置保持不变；不做后台轮询，也不发推理请求探测。`providers.yaml` 的修改可通过刷新生效，其他应用配置仍需重启。
 
 `CHAT_AI_DEFAULT_PROVIDER` 优先于 YAML 的 `default_provider`。新会话按最近一次 `/models` 发现结果选模：默认模型可用时使用默认模型；否则优先从可用本地模型（provider 名称以 `local-` 开头）中选择，没有本地模型则随机选择一个可用云模型。选择结果保存到新会话，不修改默认配置；已有会话及子任务继承模型不变。所有模型都不可用时 UI 显示“无可用模型”，保留刷新入口。Web 启动会等待首次模型发现完成后再接受会话创建；创建会话和发送消息不额外查询模型接口，也不进行推理探活。
+
+### 视频附件与模型协议
+
+`providers.yaml` 的 `providers.<provider>.models.<model-id>` 可按模型配置 `protocol: responses` 和 `video: true`。`protocol` 决定文本、图像、工具、视频都走哪个接口；`video` 决定是否附上原视频。也可在 Responses 模型未显式设置 `video` 时，由 `/models` 的 `video` 或 `input_modalities` 决定。`video: false` 可覆盖上游声明；Chat Completions 目前没有内联视频实现，不会因能力标记改变协议。
+
+Passion8 在模型选择器里分为两组：
+
+| 网页分组 | 网关入口 | 上游 Key | `gpt-6.3-astra` |
+|---|---|---|---|
+| `GPT (passion8.cc/chat)` | `/gpt-chat/v1` | 普通 Key | Chat Completions，文本和图片，不直传视频 |
+| `GPT (passion8.cc/res)` | `/gpt-res/v1` | 专用 Key | Responses，文本、图片和原生 MP4 |
+
+两组分别用自己的 Key 查询 `/models` 和发请求。只有该组发现的模型才会出现在选择器里；同名模型可分开手选，专线不可用时不自动切到普通线路。`（专）` 只标记专线，不代表实时健康。升级后，未记录显式线路的旧 `gpt-6.3-astra` 会话保留在专线；之后手动选普通组会记住新线路。
+
+其他 provider 仍默认走 Chat Completions。未来使用同一 Responses 内联 `input_video` 格式的模型，只要加上 `protocol: responses` 和 `video: true`，就不用改应用代码。配置不会把未发现的模型变成可选项；供应商/API 网关须开放相应的 `/responses` 路由并支持该内联格式。
+
+使用输入框的文件附件上传单个或多个 MP4。支持视频的模型直接收到原文件，不截图、不转码；没有视频能力的模型仍只看到普通附件说明和路径。会话日志只保存附件引用，媒体不以 Base64 写入日志。请求使用 `store: false`，会话恢复或追问时会重发保留在上下文中的原始视频，可能产生额外输入用量；上下文整理保留这类附件引用。当前每次请求的 MP4 原文件合计上限为 45 MiB，包含其他内容在内的完整 JSON 上限为 64 MiB。Responses 流不自动重试；中断或失败的工具调用不会执行。
 
 ### 工具参数流保护
 

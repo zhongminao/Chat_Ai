@@ -1,4 +1,4 @@
-"""Keep image IDs in state; encode bytes only at the provider boundary."""
+"""Keep media IDs in state; encode bytes only at the provider boundary."""
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -28,10 +28,12 @@ def runtime_notice_messages(messages: list[dict]) -> list[dict]:
     return result
 
 
-def build_user_message(text: str, images: Sequence[str] = ()) -> dict[str, Any]:
+def build_user_message(text: str, images: Sequence[str] = (), *, videos: Sequence[str] = ()) -> dict[str, Any]:
     message: dict[str, Any] = {"role": "user", "content": text}
     if images:
         message["images"] = list(images)
+    if videos:
+        message["videos"] = list(videos)
     return message
 
 
@@ -72,7 +74,7 @@ def request_messages(messages: list[dict], images: ImageStore | None, *, read_im
     pending: set[str] = set()
     observations: list[tuple[str, list[str]]] = []
     for message in runtime_notice_messages(messages):
-        outgoing = {key: value for key, value in message.items() if key not in {"images", "model_images", "reasoning_content"}}
+        outgoing = {key: value for key, value in message.items() if key not in {"images", "model_images", "videos", "reasoning_content"}}
         if message.get("images"):
             content = [{"type": "text", "text": message["content"]}] if message["content"] else []
             outgoing["content"] = content + _image_parts(message["images"], images, seen)

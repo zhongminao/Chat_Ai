@@ -38,13 +38,14 @@ class InputDelivery:
                          if identifier not in self.finished}
         self.accepting = False
         self.run_id: str | None = None
-        self.received = {identifier: UserInput(item['content'], tuple(i['id'] for i in item.get('images', [])))
+        self.received = {identifier: UserInput(item['content'], tuple(i['id'] for i in item.get('images', [])),
+                                               videos=item.get('videos', ()))
                          for identifier, item in self.queued.items()}
 
     @staticmethod
     def _item(event):
         return {'messageId': event['messageId'], 'content': event['content'], 'images': event.get('images', []),
-                **{key: event[key] for key in ('draft', 'runId') if key in event}}
+                **{key: event[key] for key in ('draft', 'runId', 'videos') if key in event}}
 
     @property
     def pending(self) -> list[dict]:
@@ -65,6 +66,8 @@ class InputDelivery:
             if not self.accepting:
                 raise ValueError('当前执行已结束或正在停止')
             item = {'messageId': identifier, 'content': value.text, 'images': assets}
+            if value.videos:
+                item['videos'] = list(value.videos)
             fields = {'runId': run_id, 'fingerprint': fingerprint, 'draft': draft} if fingerprint is not None else {}
             record = self.emit('guidance.queued', **item, **fields)
             self.queued[identifier] = record if record is not None else {**item, **fields}
@@ -134,11 +137,13 @@ class InputDelivery:
         with self.lock:
             items = list(self._pending.values())
             for item in items:
-                self.emit('guidance.applied', runId=run_id, **{key: item[key] for key in ('messageId', 'content', 'images')})
+                self.emit('guidance.applied', runId=run_id,
+                          **{key: item[key] for key in ('messageId', 'content', 'images', 'videos') if key in item})
                 identifier = item['messageId']
                 self.finished[identifier] = 'guidance.applied'
                 del self._pending[identifier]
-            messages = [build_user_message(item['content'], [i['id'] for i in item['images']])
+            messages = [build_user_message(item['content'], [i['id'] for i in item['images']],
+                                          videos=item.get('videos', ()))
                         for item in items]
             identifiers = []
             for item in reversed(self.inbox()):

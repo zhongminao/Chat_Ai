@@ -5,6 +5,8 @@ import { ReasoningSlider, effortLabel } from './ReasoningSlider';
 import { savedEffort, saveEffort } from './reasoningPreference';
 import './modelPicker.css';
 
+const modelLabel = (item: ModelGroup['models'][number]) => `${item.name}${item.dedicated_route ? '（专）' : ''}`;
+
 const hasEffortOptions = (item?: ModelGroup['models'][number]) => (item?.reasoning_efforts?.length ?? 0) > 1;
 
 export function ModelPicker({ groups, model, disabled, refreshing, error, onRefresh, onChange }: {
@@ -21,7 +23,7 @@ export function ModelPicker({ groups, model, disabled, refreshing, error, onRefr
   const hasModels = visibleGroups.length > 0;
   const option = visibleGroups.find(group => group.provider === model?.provider)?.models.find(item => item.id === model?.name && item.enabled);
   const display = !hasModels ? refreshing ? '正在加载模型列表…' : '无可用模型'
-    : option?.name ?? model?.name ?? '选择模型';
+    : option ? modelLabel(option) : model?.name ?? '选择模型';
   const levels = option?.reasoning_efforts ?? [];
   const currentEffort = model?.provider === 'deepseek' && model.thinking === 'disabled' ? 'none' : model?.reasoning_effort;
   const effort = [currentEffort, option?.default_reasoning_effort]
@@ -85,7 +87,7 @@ export function ModelPicker({ groups, model, disabled, refreshing, error, onRefr
               const next = hasEffortOptions(item) ? 'effort' : null;
               if (selected) { setPage(next); if (!next) trigger.current?.focus(); }
               else void select(group.provider, item.id, preferred, next);
-            }}><span>{item.name}</span><span>{!item.enabled ? '不可用' : <>{showLevel && effortLabel(level)}{selected && (showLevel ? ' ✓' : '✓')}</>}</span></button>;
+            }}><span>{modelLabel(item)}</span><span>{!item.enabled ? '不可用' : <>{showLevel && effortLabel(level)}{selected && (showLevel ? ' ✓' : '✓')}</>}</span></button>;
         })}
       </div>)}
     </div>}

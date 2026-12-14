@@ -24,6 +24,9 @@ from .history import history_page
 from .shutdown import shutdown_signals
 
 
+MODEL_REFRESH_TIMEOUT = 5
+
+
 class MessagePayload(BaseModel):
     content: str = ""
     images: list[str] = Field(default_factory=list)
@@ -84,7 +87,7 @@ async def lifespan(app: FastAPI):
     # Finish initial discovery before accepting new sessions, so fallback selection
     # never mistakes an uninitialized directory for an offline default provider.
     if catalog:
-        await asyncio.to_thread(refresh_catalog, catalog, timeout=2)
+        await asyncio.to_thread(refresh_catalog, catalog, timeout=MODEL_REFRESH_TIMEOUT)
     with shutdown_signals(app.state.stopping):
         yield
 
@@ -211,12 +214,14 @@ def access_mode(session_id: str, request: AccessModeRequest):
 @app.get("/api/models")
 def models():
     catalog = registry.catalog
-    refresh_catalog(catalog, timeout=2)
+    refresh_catalog(catalog, timeout=MODEL_REFRESH_TIMEOUT)
     return {"defaultModel": catalog.new_session_default().as_dict(), "models": [
         {"provider": provider, "displayName": data.get("display_name", provider),
          "models": [{"id": item["id"], "name": item.get("name", item["id"]),
                     "enabled": item.get("enabled", True),
                     "vision": catalog.supports_vision({"provider": provider, "name": item["id"]}),
+                    **({"video": True} if catalog.supports_video({"provider": provider, "name": item["id"]}) else {}),
+                    **({"dedicated_route": True} if item.get("dedicated_route") is True else {}),
                     **{key: item[key] for key in ("default_reasoning_effort", "chat_completions",
                                                     "context_window", "input_modalities") if key in item},
                     **({"reasoning_efforts": levels} if (levels := catalog.reasoning_efforts(provider, item["id"])) else {})}

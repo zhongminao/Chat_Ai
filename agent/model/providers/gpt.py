@@ -17,6 +17,7 @@ class GPTChatAdapter(OpenAICompatibleAdapter):
 def normalize_model(raw: dict[str, Any]) -> dict[str, Any]:
     endpoints = raw.get("supported_endpoint_types")
     identifier = raw.get("id")
+    listed = isinstance(endpoints, list) and "image-generation" not in endpoints
     return {"id": identifier, "name": raw.get("name", identifier),
-            "chat_completions": endpoints is None or (isinstance(endpoints, list) and
-                "openai" in endpoints and "image-generation" not in endpoints)}
+            "chat_completions": endpoints is None or (listed and "openai" in endpoints),
+            "responses": endpoints is None or (listed and "openai-response" in endpoints)}

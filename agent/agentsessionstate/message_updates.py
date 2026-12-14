@@ -24,9 +24,9 @@ def is_time_notice(message: dict) -> bool:
 
 
 def receive_user(state: AgentState, text: str, images: Sequence[str] = (), *,
-                 current_time: str | None = None) -> StateUpdate:
+                 current_time: str | None = None, videos: Sequence[str] = ()) -> StateUpdate:
     notices = [time_notice(current_time)] if current_time is not None else []
-    return {'messages': [*state['messages'], *notices, build_user_message(text, images)]}
+    return {'messages': [*state['messages'], *notices, build_user_message(text, images, videos=videos)]}
 
 
 def assistant_message(answer: str, calls: Sequence[ToolCall], reasoning: str = "") -> dict[str, Any]:

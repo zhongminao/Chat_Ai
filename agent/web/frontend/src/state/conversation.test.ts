@@ -121,6 +121,19 @@ describe('existing event protocol -> conversation', () => {
     expect(view.images[0].name).toBe('latest');
     expect(view.model).toEqual(selected);
   });
+
+  it('keeps the restored route even before replay reaches session.ready', () => {
+    const ordinary = { provider: 'gpt', name: 'gpt-6.3-astra' };
+    const dedicated = { ...ordinary, provider: 'gpt-res' };
+    const session = { ...initialState(1), model: dedicated };
+    let view = reduce(emptyConversation(), { type: 'initialize', session });
+    view = reduce(view, { type: 'events', events: [{ seq: 1, type: 'model.changed', new: ordinary }] });
+    expect(view.model).toEqual(dedicated);
+    view = reduce(view, { type: 'ready', seq: 1 });
+    view = reduce(view, { type: 'events', events: [{ seq: 2, type: 'model.changed', new: ordinary }] });
+    expect(view.model).toEqual(ordinary);
+  });
+
   it('shows accepted guidance while the earlier assistant and complete tool batch keep updating above it', () => {
     const queued: AgentEvent = { seq: 4, type: 'guidance.queued', messageId: 'g', content: 'new requirements' };
     const view = replay([start, modelStart, text, queued,

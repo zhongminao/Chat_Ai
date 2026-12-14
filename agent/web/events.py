@@ -28,7 +28,9 @@ def initialize(runtime: SessionRuntime, after: int) -> tuple[dict, list[dict]]:
         reset = after > sequence
         cursor = 0 if reset else after
         changed = latest.get('model.changed', {})
-        model = changed.get('new') or runtime.meta.get('model') or runtime.registry.catalog.default().as_dict()
+        catalog = runtime.registry.catalog
+        model = changed.get('new') or runtime.meta.get('model') or catalog.default().as_dict()
+        model = catalog.restore_route(model, explicit=(changed or runtime.meta).get('modelRouteExplicit', False))
         measured = latest.get('context.measured', {})
         usage = ({key: measured[key] for key in ('usedTokens', 'limitTokens', 'estimated')}
                  if measured.get('seq', 0) > changed.get('seq', 0) else None)

@@ -2,9 +2,10 @@
 import json
 
 from .openai_compatible import stream
+from .responses import stream as responses_stream
 
 
-def summarize_context(client, model, provider, selected, config, context):
+def summarize_context(client, model, provider, selected, config, context, *, protocol="chat_completions"):
     def without_reasoning(messages):
         return [{key: value for key, value in message.items() if key != "reasoning_content"} for message in messages]
 
@@ -17,7 +18,8 @@ def summarize_context(client, model, provider, selected, config, context):
     }]
     parts = []
     reason = None
-    for chunk in stream(client, model, messages, [], provider, context=context):
+    stream_request = responses_stream if protocol == "responses" else stream
+    for chunk in stream_request(client, model, messages, [], provider, context=context):
         if chunk.tool_deltas:
             raise ValueError("摘要请求不允许调用工具")
         parts.append(chunk.content)

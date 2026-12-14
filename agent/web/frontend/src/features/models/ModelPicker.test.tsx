@@ -58,6 +58,19 @@ describe('model list refresh display', () => {
     expect(html).not.toContain('model-refresh');
   });
 
+  it('marks only dedicated routes in the active model and option labels', () => {
+    const html = renderToStaticMarkup(<ModelPicker {...props} model={{ provider: 'gpt', name: 'astra' }} groups={[
+      { provider: 'gpt', displayName: 'GPT', models: [
+        { id: 'astra', name: 'Astra', enabled: true, dedicated_route: true },
+        { id: 'ordinary', name: 'Ordinary', enabled: true },
+      ] },
+    ]} />);
+    expect(html).toContain('title="Astra（专）"');
+    expect(html.match(/<span>Astra（专）<\/span>/g)).toHaveLength(2);
+    expect(html).toContain('<span>Ordinary</span>');
+    expect(html).not.toContain('Ordinary（专）');
+  });
+
   it('keeps existing models visible while refresh is running', () => {
     const html = renderToStaticMarkup(<ModelPicker {...props} refreshing groups={[
       { provider: 'local', displayName: 'Local', models: [{ id: 'qwen', name: 'Qwen', enabled: true }] },

@@ -34,6 +34,10 @@ class SessionRegistry:
         with self.lock:
             if not metadata.get("parent_session_id") and not metadata.get("model"):
                 metadata["model"] = self.catalog.new_session_default().as_dict()
+            if model := metadata.get("model"):
+                provider = self.catalog.providers.get(model["provider"], {})
+                if model["name"] in provider.get("restore_model_routes", {}):
+                    metadata["modelRouteExplicit"] = True
             return self.get(self.store.create(**metadata).id)
 
     def monitor(self, session_id: str) -> Monitor:

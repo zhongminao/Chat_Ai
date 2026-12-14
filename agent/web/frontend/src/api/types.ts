@@ -31,7 +31,7 @@ export interface ModelGroup {
   provider: string;
   displayName: string;
   models: { id: string; name: string; enabled: boolean; reasoning_efforts?: string[];
-    default_reasoning_effort?: string; vision?: boolean; input_modalities?: string[] }[];
+    default_reasoning_effort?: string; vision?: boolean; video?: boolean; dedicated_route?: boolean; input_modalities?: string[] }[];
 }
 
 export interface HistoryPage {

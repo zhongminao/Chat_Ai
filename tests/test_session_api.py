@@ -138,8 +138,11 @@ class SessionApiTests(unittest.TestCase):
 
     def test_reasoning_effort_is_validated_and_restored_from_history(self):
         def model_list(url, key, timeout):
-            if '/gpt/' in url:
+            if '/gpt-chat/' in url:
                 return {'data': [{'id': 'gpt-6.1-sol', 'reasoning_efforts': ['low', 'medium'],
+                                  'default_reasoning_effort': 'medium'}]}
+            if '/gpt-res/' in url:
+                return {'data': [{'id': 'gpt-6.3-astra', 'reasoning_efforts': ['medium', 'xhigh'],
                                   'default_reasoning_effort': 'medium'}]}
             if '/deepseek/' in url:
                 return {'data': [{'id': 'deepseek-flash', 'reasoning_efforts': ['none', 'max'],
@@ -157,6 +160,7 @@ class SessionApiTests(unittest.TestCase):
                 from agent.core.agent_factory import build_state
                 for provider, model, level, thinking in (
                     ('gpt', 'gpt-6.1-sol', 'low', 'disabled'),
+                    ('gpt-res', 'gpt-6.3-astra', 'xhigh', 'disabled'),
                     ('deepseek', 'deepseek-flash', 'max', 'enabled'),
                     ('deepseek', 'deepseek-flash', 'none', 'disabled'),
                 ):

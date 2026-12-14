@@ -20,7 +20,7 @@ from .database import Database
 # Only the fields needed for initializing a session view. In particular, do
 # not retain turn.completed's (potentially large) answer in every index.
 _VIEW_FIELDS = {'turn.started': (), 'turn.completed': (), 'turn.failed': (), 'turn.cancelled': (),
-                'model.changed': ('new',), 'context.measured': ('usedTokens', 'limitTokens', 'estimated')}
+                'model.changed': ('new', 'modelRouteExplicit'), 'context.measured': ('usedTokens', 'limitTokens', 'estimated')}
 
 
 def _remember_view_event(latest: dict, record: dict) -> None:

@@ -76,7 +76,7 @@ class ModelCatalog:
                 if (options := self.model_options(provider_name, item["id"])).get("enabled", True)]
 
     def reasoning_efforts(self, provider_name: str, model_name: str) -> list[str]:
-        if provider_name not in {"gpt", "deepseek"}:
+        if self.providers.get(provider_name, {}).get("adapter", provider_name) not in {"gpt", "deepseek"}:
             return []
         levels = self.model_options(provider_name, model_name).get("reasoning_efforts")
         if not isinstance(levels, list):
@@ -107,6 +107,13 @@ class ModelCatalog:
     def default(self) -> ModelTarget:
         return self.resolve(self.default_provider)
 
+    def restore_route(self, model: dict[str, str], *, explicit: bool) -> dict[str, str]:
+        if explicit:
+            return model
+        routes = self.providers.get(model['provider'], {}).get('restore_model_routes', {})
+        provider = routes.get(model['name'])
+        return {**model, 'provider': provider} if provider else model
+
     def new_session_default(self) -> ModelTarget:
         """Choose from the latest discovery snapshot, without changing configured defaults."""
         with self._lock:
@@ -130,6 +137,23 @@ class ModelCatalog:
         modalities = entry.get("input_modalities")
         return isinstance(modalities, list) and "image" in modalities
 
+    def protocol(self, model: dict[str, str]) -> str:
+        entry = self.model_options(model["provider"], model["name"])
+        protocol = entry.get("protocol", "chat_completions")
+        if protocol not in ("chat_completions", "responses"):
+            raise ValueError(f"unknown model protocol: {protocol}")
+        return protocol
+
+    def supports_video(self, model: dict[str, str]) -> bool:
+        if self.protocol(model) != "responses":
+            return False
+        entry = self.model_options(model["provider"], model["name"])
+        video = entry.get("video")
+        if isinstance(video, bool):
+            return video
+        modalities = entry.get("input_modalities")
+        return isinstance(modalities, list) and "video" in modalities
+
     def get_binding(self, target: ModelTarget) -> tuple[Any, Any]:
         provider = self.providers[target.provider]
         env_name = provider.get("api_key_env")
@@ -143,7 +167,7 @@ class ModelCatalog:
         binding_key = (target, base_url, api_key)
         if binding_key == self._bound_target and self._binding is not None:
             return self._binding
-        adapter = create_provider(target.provider, target.thinking, model=target.name,
+        adapter = create_provider(provider.get("adapter", target.provider), target.thinking, model=target.name,
                                   reasoning_effort=target.reasoning_effort)
         binding = (ModelHttpClient(api_key=api_key, base_url=base_url), adapter)
         previous = self._binding

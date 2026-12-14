@@ -10,6 +10,7 @@ from ..model.catalog import ModelCatalog
 from ..model.qwen4_prefix import prepare_agent_request
 from ..storage.event_log import EventLog
 from ..storage.images import ImageStore
+from ..storage.files import FileStore
 from ..tools.router import ToolRouter
 from ..tools.schema import SUBMIT_SCHEMA
 from ..workflows.turn.graph import run_turn
@@ -58,6 +59,7 @@ class AgentRuntime:
         self.workspace = workspace
         self.log = log
         self.images = images
+        self.files = FileStore(workspace.parent)
         self.tools.images = self.images
         self.output = output
 

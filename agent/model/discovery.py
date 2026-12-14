@@ -29,8 +29,9 @@ def _normalize(provider: str, raw: dict[str, Any]) -> dict[str, Any]:
                                         if isinstance(value, str) and value.strip()))
         if normalized or not modalities:
             model["input_modalities"] = normalized
-    if isinstance(raw.get("vision"), bool):
-        model["vision"] = raw["vision"]
+    for capability in ("vision", "video", "dedicated_route"):
+        if isinstance(raw.get(capability), bool):
+            model[capability] = raw[capability]
     return model
 
 
@@ -65,11 +66,14 @@ def refresh_catalog(catalog, timeout: float = 8) -> dict[str, str]:
             for future in as_completed(futures):
                 name = futures[future]
                 try:
-                    models = [{**_normalize(name, raw), **_reasoning_metadata(raw)}
+                    config = snapshot["providers"][name]
+                    models = [{**_normalize(config.get("adapter", name), raw), **_reasoning_metadata(raw)}
                               for raw in future.result().get("data", [])
                               if isinstance(raw, dict)]
-                    snapshot["discovered"][name] = [item for item in models
-                        if item.get("id") and item.get("chat_completions", True)]
+                    default_protocol = (config.get("defaults") or {}).get("protocol", "chat_completions")
+                    overrides = config.get("models") or {}
+                    snapshot["discovered"][name] = [item for item in models if item.get("id") and item.get(
+                        (overrides.get(item["id"]) or {}).get("protocol", default_protocol), True)]
                     results[name] = "ok"
                 except Exception as exc:
                     results[name] = f"error: {exc}"

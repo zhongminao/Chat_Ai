@@ -1,15 +1,19 @@
 """Session-owned opaque file and directory uploads; no database migration."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
 import shutil
 import stat
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 from typing import BinaryIO
 
+# Base64 needs 4/3 of the raw bytes; leave space for text/images and JSON.
+MAX_INLINE_VIDEO_BYTES = 45 * 1024 * 1024
 MAX_FOLDER_BYTES = 100 * 1024 * 1024
 MAX_FOLDER_FILES = 1000
 _CHUNK_BYTES = 1024 * 1024
@@ -215,6 +219,38 @@ class FileStore:
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise FileNotFoundError("附件不存在") from exc
         return {**record, "path": str(path.resolve())}
+
+    @staticmethod
+    def video_ids(files: Sequence[dict]) -> tuple[str, ...]:
+        return tuple(file["id"] for file in files
+                     if file.get("kind") != "folder" and file.get("extension") == "mp4")
+
+    def video_data_urls(self, identifiers: Sequence[str]) -> dict[str, str]:
+        records = [self.get(identifier) for identifier in dict.fromkeys(identifiers)]
+        if not records:
+            return {}
+        if any(record.get("kind") == "folder" or record.get("extension") != "mp4" for record in records):
+            raise ValueError("仅支持直接传入本会话上传的 MP4 视频附件")
+        if sum(record["size"] for record in records) > MAX_INLINE_VIDEO_BYTES:
+            raise FileTooLarge("本次上下文的 MP4 视频合计超过 45 MiB，请缩短、压缩视频，或在新对话中上传。")
+        urls = {}
+        directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for record in records:
+                identifier = record["id"]
+                fd = os.open(f"{identifier}.mp4", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                with os.fdopen(fd, "rb") as file:
+                    info = os.fstat(file.fileno())
+                    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                            or info.st_size != record["size"]):
+                        raise FileNotFoundError("视频附件不存在或已发生变化")
+                    data = file.read(info.st_size + 1)
+                    if len(data) != info.st_size:
+                        raise FileNotFoundError("视频附件不存在或已发生变化")
+                urls[identifier] = "data:video/mp4;base64," + base64.b64encode(data).decode("ascii")
+        finally:
+            os.close(directory)
+        return urls
 
     def format_message(self, text: str, identifiers: list[str]) -> str:
         return self.prepare_message(text, identifiers)[0]

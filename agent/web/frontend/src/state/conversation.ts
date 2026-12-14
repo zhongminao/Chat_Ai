@@ -160,8 +160,10 @@ function applyEvent(state: Conversation, event: AgentEvent): Conversation {
       break;
     }
     case 'model.changed':
-      next.model = event.new;
-      if (event.seq > (state.session?.seq ?? 0)) next.contextUsage = null;
+      if (event.seq > (state.session?.seq ?? 0)) {
+        next.model = event.new;
+        next.contextUsage = null;
+      }
       break;
     case 'turn.failed':
     case 'error':

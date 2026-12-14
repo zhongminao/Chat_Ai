@@ -19,6 +19,7 @@ from ...model.buffer import TextBuffer
 from ...model.catalog import ModelTarget
 from ...model.context_summary import summarize_context
 from ...model.openai_compatible import stream
+from ...model.responses import stream as responses_stream
 from ...model.stream_guard import ModelStreamGuard
 from ...model.tokens import count_request_tokens
 from ...tools.result import normalize_result
@@ -52,10 +53,11 @@ def prepare_turn(state: TurnState, runtime: Runtime[TurnContext]) -> None:
     with agent.steering.lock:
         _deliver_inputs(agent, context)
         agent.apply(message_updates.receive_user(agent.state, value.text, value.images,
-                                                current_time=current_time))
+                                                current_time=current_time, videos=value.videos))
         receipt = {"clientMessageId": value.client_message_id} if value.client_message_id is not None else {}
+        media = {"videos": list(value.videos)} if value.videos else {}
         agent.log.append("turn.started", runId=run_id, prompt=value.text, images=assets,
-                         currentTime=current_time, **receipt)
+                         currentTime=current_time, **receipt, **media)
         agent.steering.run_id = run_id
 
 
@@ -100,6 +102,7 @@ def _run_model(agent, context, run_id, round_no):
     model = agent.state["model"]
     client, provider = agent.catalog.get_binding(ModelTarget(**model))
     vision = agent.catalog.supports_vision(model)
+    protocol = agent.catalog.protocol(model)
     agent.tools.vision = vision
     _compact(agent, client, provider, vision, context)
     if _deliver_inputs(agent, context):
@@ -117,7 +120,9 @@ def _run_model(agent, context, run_id, round_no):
         _require_running_step(agent, context)
         agent.log.append("model.started", runId=run_id, round=round_no)
         messages, tools = agent.model_request_inputs(agent.state["messages"])
-    with closing(stream(
+    stream_request = responses_stream if protocol == "responses" else stream
+    media = {"files": agent.files, "read_videos": agent.catalog.supports_video(model)} if protocol == "responses" else {}
+    with closing(stream_request(
         client,
         model["name"],
         messages,
@@ -126,6 +131,7 @@ def _run_model(agent, context, run_id, round_no):
         context=context,
         images=agent.images,
         read_images=vision,
+        **media,
     )) as response:
         for chunk in response:
             context.cancellation.raise_if_cancelled()
@@ -351,7 +357,9 @@ def _compact(agent: AgentRuntime, client, provider, vision: bool, context: Execu
         selected = context_compaction.plan(agent.state, before, config)
         if selected is not None:
             agent.log.append("context.compaction.started", **identifiers, beforeTokens=before, counter=method)
-            summary = summarize_context(client, agent.state["model"]["name"], provider, selected, config, context)
+            model = agent.state["model"]
+            summary = summarize_context(client, model["name"], provider, selected, config, context,
+                                        protocol=agent.catalog.protocol(model))
             update = context_compaction.build_update(selected, summary)
             after = measure(update["messages"])
             context.cancellation.raise_if_cancelled()

@@ -5,8 +5,11 @@ providers:
   gpt:
     base_url: https://passion8.cc/v1
     api_key_env: GPT_API_KEY
+    # Optional: route only this exact chat model ID through its own key.
+    # api_key_env_by_model:
+    #   gpt-6.3-astra: GPT63_API_KEY
     # Applied only to IDs returned by the upstream /models and lacking standardized levels.
-    reasoning_fallback:
+    reasoning_fallback: &gpt_levels
       gpt-6.2-sol: &gpt_high
         reasoning_efforts: [low, medium, high, xhigh]
         default_reasoning_effort: high
@@ -19,7 +22,22 @@ providers:
       gpt-5.6-sol: *gpt_medium
       gpt-5.6-terra: *gpt_medium
       gpt-6.2-astra: *gpt_medium
+      gpt-6.3-astra: &astra_levels
+        reasoning_efforts: [low, medium, high, xhigh, max]
+        default_reasoning_effort: medium
       codex-auto-review: *gpt_medium
+  gpt-chat:
+    base_url: https://passion8.cc/v1
+    api_key_env: GPT_API_KEY
+    protocol: chat
+    reasoning_fallback: *gpt_levels
+  gpt-res:
+    base_url: https://passion8.cc/v1
+    api_key_env: GPT63_API_KEY
+    protocol: responses
+    dedicated_route: true
+    reasoning_fallback:
+      gpt-6.3-astra: *astra_levels
   deepseek:
     base_url: https://api.deepseek.com/v1
     api_key_env: DEEPSEEK_API_KEY
