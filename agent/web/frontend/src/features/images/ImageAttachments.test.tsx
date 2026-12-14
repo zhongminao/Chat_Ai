@@ -12,7 +12,11 @@ describe('read-only image labels', () => {
     expect(html).not.toContain('image-info');
     expect(html).not.toContain('160 × 110');
     expect(html).not.toContain('<input');
-    expect(html).not.toContain('<button');
+    expect(html).toContain('aria-haspopup="dialog"');
+    expect(html).toContain('关闭图片预览');
+    expect(html).toContain('新标签页打开原图');
+    expect(html).not.toContain('src="/api/sessions/session/images/image/content"');
+    expect(html).not.toContain('移除图片');
   });
   it('uses object URLs only for local null-session previews, without API URLs', () => {
     const html = renderToStaticMarkup(<ImageAttachments sessionId={null} images={[image]}

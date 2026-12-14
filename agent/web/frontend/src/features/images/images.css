@@ -1,7 +1,7 @@
 .image-attachments { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; max-width: 100%; }
 .image-card { position: relative; flex: 0 1 164px; min-width: 0; overflow: hidden; border: 1px solid #dce2eb; border-radius: 10px; background: #fff; }
 .image-card > a { display: block; background: #f2f4f8; }
-.image-card img { display: block; width: 100%; height: 110px; object-fit: contain; }
+.image-card > a img { display: block; width: 100%; height: 110px; object-fit: contain; }
 .image-name { padding: 7px 8px 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #858b96; font-size: 12px; line-height: 1.4; }
 .image-remove { position: absolute; top: 5px; right: 5px; width: 23px; height: 23px; background: #fffffff0; border: 1px solid #e2e6ec; border-radius: 50%; }
 .image-upload-button { width: 30px; height: 30px; }
@@ -11,4 +11,4 @@
 .message.user:has(.image-attachments) { min-width: 196px; }
 .message.user .image-attachments { margin-bottom: 10px; }
 .message.user .image-attachments:last-child { margin-bottom: 0; }
-@media (max-width: 640px) { .image-card { flex-basis: 140px; } .image-card img { height: 96px; } }
+@media (max-width: 640px) { .image-card { flex-basis: 140px; } .image-card > a img { height: 96px; } }

@@ -14,11 +14,13 @@ const renderTool = (name: string) => renderToStaticMarkup(<ToolCallCard item={{
 } satisfies ToolItem} sessionId="session" images={[image]} disclosures={disclosures} />);
 
 describe('tool image thumbnails', () => {
-  it('loads the saved preview and links to the original in a new tab', () => {
+  it('uses the thumbnail as a dialog trigger and retains the original link', () => {
     const html = renderToStaticMarkup(<ToolImagePreview ids={['image']} assets={[image]} sessionId="session" />);
     expect(html).toContain('tool-image-previews');
     expect(html).toContain(`src="${original}?preview=true"`);
     expect(html).toContain(`href="${original}" target="_blank" rel="noopener noreferrer"`);
+    expect(html).toContain('aria-haspopup="dialog"');
+    expect(html).toContain('关闭图片预览');
     expect(html).not.toContain(`src="${original}"`);
     expect(html).toContain('查看原图');
     expect(html).toContain('下载');

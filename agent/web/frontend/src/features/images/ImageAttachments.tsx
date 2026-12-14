@@ -2,6 +2,7 @@ import { api } from '../../api/client';
 import type { ImageAsset } from '../../api/types';
 import { Icon } from '../../ui/Icon';
 import { imageLabel } from './imageLabel';
+import { ImagePreviewLink } from './ImagePreviewLink';
 import './images.css';
 
 export interface ImageAttachmentProps {
@@ -17,13 +18,14 @@ function ImageCard({ image, ...props }: Omit<ImageAttachmentProps, 'images'> & {
   const url = localUrl ?? (props.sessionId === null ? null : api.imageUrl(props.sessionId, image.id));
   const preview = localUrl ?? (props.sessionId === null ? null : api.imageUrl(props.sessionId, image.id, true));
   if (!url || !preview) return null;
+  const label = imageLabel(image);
   return <div className="image-card">
-    <a href={url} target="_blank" rel="noopener noreferrer"
-      aria-label={`查看图片：${imageLabel(image)}`}><img src={preview}
-        alt={imageLabel(image)} loading="lazy" width={160} height={110} /></a>
+    <ImagePreviewLink url={url} label={label} filename={image.filename}>
+      <img src={preview} alt={label} loading="lazy" width={160} height={110} />
+    </ImagePreviewLink>
     {props.onRemove && <button type="button" className="image-remove icon-button" aria-label={`移除图片：${image.name}`}
       disabled={props.disabled} onClick={() => props.onRemove?.(image.id)}><Icon name="close" size={14} /></button>}
-    <div className="image-name" title={imageLabel(image)}>{imageLabel(image)}</div>
+    <div className="image-name" title={label}>{label}</div>
   </div>;
 }
 
