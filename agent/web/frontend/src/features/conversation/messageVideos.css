@@ -1,0 +1,20 @@
+.message-videos { display: flex; flex-wrap: wrap; gap: 10px; max-width: 100%; margin-bottom: 10px; }
+.message-videos:last-child { margin-bottom: 0; }
+.message.user:has(.message-videos) { min-width: min(196px, 100%); }
+.message-video-card { flex: 0 1 164px; min-width: 0; border: 1px solid #dce2eb; border-radius: 10px; overflow: hidden; background: #fff; }
+.message-video-thumbnail { display: grid; place-items: center; position: relative; padding: 0; border: 0; width: 100%; height: 110px; background: #222e40; color: white; cursor: pointer; }
+.message-video-thumbnail:focus-visible { outline: 2px solid #99c2ff; outline-offset: -3px; }
+.message-video-thumbnail video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; visibility: hidden; pointer-events: none; }
+.message-video-thumbnail video.ready { visibility: visible; }
+.message-video-play { position: relative; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; background: #101929c4; box-shadow: 0 0 0 1px #ffffff75; }
+.message-video-thumbnail:hover .message-video-play { background: #101929; }
+.message-video-dialog { width: min(860px, calc(100vw - 24px)); max-height: calc(100dvh - 28px); margin: auto; padding: 12px; border: 0; border-radius: 14px; color: #162133; background: #fff; box-sizing: border-box; }
+.message-video-dialog::backdrop { background: #0a1423c7; }
+.message-video-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 8px; font-weight: 600; }
+.message-video-heading span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.message-video-heading button { flex: none; width: 30px; height: 30px; }
+.message-video-dialog video { display: block; width: 100%; max-height: min(72dvh, 680px); background: #101929; border-radius: 8px; }
+.message-video-actions { text-align: right; padding: 8px 2px 0; font-size: 13px; }
+.message-video-actions a { color: #275d9d; }
+.message-video-error { color: #983f36; margin: 8px 0 0; font-size: 13px; }
+@media (max-width: 640px) { .message-video-card { flex-basis: 140px; } .message-video-thumbnail { height: 96px; } }

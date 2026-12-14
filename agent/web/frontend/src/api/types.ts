@@ -44,7 +44,7 @@ export interface HistoryPage {
 export interface ContextUsage { usedTokens: number; limitTokens: number; estimated: boolean }
 
 export interface PendingGuidance {
-  messageId: string; content: string; images?: ImageAsset[]; urgent?: boolean; runId?: string;
+  messageId: string; content: string; images?: ImageAsset[]; videos?: string[]; urgent?: boolean; runId?: string;
   draft?: { content: string; files: FileAsset[] };
 }
 
@@ -95,7 +95,7 @@ export interface QuestionAnswer { option_index: number | null; text: string }
 
 interface EventEnvelope { seq: number; runId?: string; time?: number }
 export type AgentEvent = EventEnvelope & (
-  | { type: 'turn.started'; prompt: string; clientMessageId?: string; images?: ImageAsset[]; currentTime?: string }
+  | { type: 'turn.started'; prompt: string; clientMessageId?: string; images?: ImageAsset[]; videos?: string[]; currentTime?: string }
   | ({ type: 'guidance.queued' | 'guidance.applied' } & PendingGuidance)
   | { type: 'guidance.undelivered' | 'guidance.withdrawn' | 'guidance.urgent'; messageId: string }
   | { type: 'mailbox.notified'; messageIds: string[] }

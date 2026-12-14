@@ -190,3 +190,28 @@ it('shows an optimistic bubble without a status label and a retry icon only on f
   expect(html.match(/aria-label="重试发送"/g)).toHaveLength(1);
   expect(html).not.toMatch(/正在执行|发送中|未确认|加载会话/);
 });
+
+it('renders existing and live video attachments by their session IDs without exposing their paths', () => {
+  const video = 'a'.repeat(32);
+  const guidanceVideo = 'b'.repeat(32);
+  const events: AgentEvent[] = [
+    { seq: 1, type: 'turn.started', prompt: `附件：orbit.mp4，路径：/disk/attachments/${video}.mp4\n附件：notes.txt，路径：/disk/attachments/notes.txt\n\n请看视频`, videos: [video] },
+    { seq: 2, type: 'guidance.applied', messageId: 'g', content: `附件：sample.mp4，路径：/disk/attachments/${guidanceVideo}.mp4`, videos: [guidanceVideo] },
+  ];
+  for (const state of [
+    conversationReducer(emptyConversation(), { type: 'events', events }),
+    conversationReducer(emptyConversation(), { type: 'history', page: { events, snapshot_seq: 2, min_seq: 1, has_more: false } }),
+  ]) {
+    const html = renderToStaticMarkup(<MessageList items={state.items} busy={false} loading={false}
+      assistantId={null} sessionId="test/session" images={[]} />);
+    expect(html).toContain('aria-label="播放视频：orbit.mp4"');
+    expect(html).toContain('aria-label="播放视频：sample.mp4"');
+    expect(html).toContain(`/api/sessions/test%2Fsession/files/${video}/video`);
+    expect(html).toContain(`/api/sessions/test%2Fsession/files/${guidanceVideo}/video`);
+    expect(html).toContain('请看视频');
+    expect(html).toContain('notes.txt');
+    expect(html).not.toContain(`/disk/attachments/${video}`);
+    expect(html).not.toContain(`/disk/attachments/${guidanceVideo}`);
+    expect(html).not.toContain('<video'); // Do not start loading media until the card approaches the viewport.
+  }
+});

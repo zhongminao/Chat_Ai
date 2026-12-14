@@ -8,7 +8,8 @@ import re
 import shutil
 import stat
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
@@ -17,6 +18,7 @@ MAX_INLINE_VIDEO_BYTES = 45 * 1024 * 1024
 MAX_FOLDER_BYTES = 100 * 1024 * 1024
 MAX_FOLDER_FILES = 1000
 _CHUNK_BYTES = 1024 * 1024
+_MAX_FILE_METADATA_BYTES = 8192
 _ID = re.compile(r"[0-9a-f]{32}\Z")
 _EXTENSION = re.compile(r"[a-z0-9]{1,12}\Z")
 
@@ -225,6 +227,58 @@ class FileStore:
         return tuple(file["id"] for file in files
                      if file.get("kind") != "folder" and file.get("extension") == "mp4")
 
+    @contextmanager
+    def _open_directory(self) -> Iterator[int]:
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        parent = os.open(self.root.parent, flags)
+        try:
+            directory = os.open(self.root.name, flags, dir_fd=parent)
+        finally:
+            os.close(parent)
+        try:
+            yield directory
+        finally:
+            os.close(directory)
+
+    @staticmethod
+    @contextmanager
+    def _open_regular(
+        directory: int, name: str, size: int | None = None
+    ) -> Iterator[tuple[BinaryIO, os.stat_result]]:
+        def opener(path, flags):
+            return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+
+        with open(name, "rb", opener=opener) as file:
+            info = os.fstat(file.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or (size is not None and info.st_size != size)):
+                raise FileNotFoundError("附件不存在或已发生变化")
+            yield file, info
+
+    @contextmanager
+    def open_video(self, identifier: str) -> Iterator[tuple[BinaryIO, os.stat_result]]:
+        """Pin an uploaded MP4 in this attachment store, without following link targets."""
+        if not isinstance(identifier, str) or not _ID.fullmatch(identifier):
+            raise FileNotFoundError("视频附件不存在")
+        with ExitStack() as stack:
+            try:
+                with self._open_directory() as directory:
+                    with self._open_regular(directory, f"{identifier}.file.json") as (metadata, _):
+                        raw = metadata.read(_MAX_FILE_METADATA_BYTES + 1)
+                        if len(raw) > _MAX_FILE_METADATA_BYTES:
+                            raise ValueError("无效的附件元数据")
+                        record = json.loads(raw.decode("utf-8"))
+                    if (not isinstance(record, dict) or record.get("id") != identifier
+                            or record.get("extension") != "mp4" or "kind" in record
+                            or type(record.get("size")) is not int or record["size"] <= 0):
+                        raise ValueError("无效的附件元数据")
+                    opened = stack.enter_context(
+                        self._open_regular(directory, f"{identifier}.mp4", record["size"])
+                    )
+            except (OSError, ValueError, RecursionError) as exc:
+                raise FileNotFoundError("视频附件不存在") from exc
+            yield opened
+
     def video_data_urls(self, identifiers: Sequence[str]) -> dict[str, str]:
         records = [self.get(identifier) for identifier in dict.fromkeys(identifiers)]
         if not records:
@@ -234,22 +288,14 @@ class FileStore:
         if sum(record["size"] for record in records) > MAX_INLINE_VIDEO_BYTES:
             raise FileTooLarge("本次上下文的 MP4 视频合计超过 45 MiB，请缩短、压缩视频，或在新对话中上传。")
         urls = {}
-        directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
+        with self._open_directory() as directory:
             for record in records:
                 identifier = record["id"]
-                fd = os.open(f"{identifier}.mp4", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-                with os.fdopen(fd, "rb") as file:
-                    info = os.fstat(file.fileno())
-                    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                            or info.st_size != record["size"]):
-                        raise FileNotFoundError("视频附件不存在或已发生变化")
+                with self._open_regular(directory, f"{identifier}.mp4", record["size"]) as (file, info):
                     data = file.read(info.st_size + 1)
                     if len(data) != info.st_size:
                         raise FileNotFoundError("视频附件不存在或已发生变化")
                 urls[identifier] = "data:video/mp4;base64," + base64.b64encode(data).decode("ascii")
-        finally:
-            os.close(directory)
         return urls
 
     def format_message(self, text: str, identifiers: list[str]) -> str:

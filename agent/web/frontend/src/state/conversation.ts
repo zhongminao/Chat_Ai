@@ -1,6 +1,6 @@
 import type { AgentEvent, ContextUsage, HistoryPage, ImageAsset, Model, SessionState, ToolProcess, QuestionOption, QuestionAnswer, PendingGuidance } from '../api/types';
 
-export type TextItem = { id: string; kind: 'text'; role: 'user' | 'assistant'; content: string; images?: string[];
+export type TextItem = { id: string; kind: 'text'; role: 'user' | 'assistant'; content: string; images?: string[]; videos?: string[];
   guidance?: 'queued' | 'applied' | 'undelivered'; urgent?: boolean; guidanceDraft?: PendingGuidance['draft']; guidanceRunId?: string };
 export type ToolItem = { id: string; kind: 'tool'; name: string; callId?: string; arguments?: unknown; result?: unknown; readImageIds?: string[]; process?: ToolProcess; status: 'running' | 'completed' | 'interrupted' | 'skipped' | 'rejected' };
 export type ExecutionItem = TextItem | ToolItem;
@@ -62,7 +62,7 @@ function applyEvent(state: Conversation, event: AgentEvent): Conversation {
       next = { ...next, busy: true, runId: event.runId ?? null, assistantId: null, error: null,
         execution: { startIndex: state.items.length + 1, startedAt: event.time },
         items: [...state.items, { id: `user:${event.clientMessageId ?? event.seq}`, kind: 'text', role: 'user', content: event.prompt,
-          images: event.images?.map(image => image.id) }] };
+          images: event.images?.map(image => image.id), ...(event.videos?.length ? { videos: event.videos } : {}) }] };
       break;
     case 'guidance.queued':
       next.items = [...state.items, guidanceItem(event, 'queued')];
@@ -222,7 +222,7 @@ function upsertTool(items: Item[], event: ToolEvent): Item[] {
 
 function guidanceItem(message: PendingGuidance, status: 'queued' | 'applied'): TextItem {
   return { id: `guidance:${message.messageId}`, kind: 'text', role: 'user', content: message.content,
-    images: message.images?.map(image => image.id), guidance: status, urgent: message.urgent, guidanceDraft: message.draft, guidanceRunId: message.runId };
+    images: message.images?.map(image => image.id), ...(message.videos?.length ? { videos: message.videos } : {}), guidance: status, urgent: message.urgent, guidanceDraft: message.draft, guidanceRunId: message.runId };
 }
 
 function syncPendingGuidance(view: Conversation, session: SessionState): Conversation {

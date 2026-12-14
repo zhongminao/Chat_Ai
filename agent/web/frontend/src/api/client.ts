@@ -70,6 +70,7 @@ export const api = {
   },
   imageUrl: (id: string, image: string, preview = false) =>
     `${sessionPath(id)}/images/${encodeURIComponent(image)}/content${preview ? '?preview=true' : ''}`,
+  videoUrl: (id: string, file: string) => `${sessionPath(id)}/files/${encodeURIComponent(file)}/video`,
   stop: (id: string) => request<{ stopped: boolean }>(`${sessionPath(id)}/control/stop`, post()),
   switchModel: (id: string, provider: string, model: string, reasoning_effort?: string) =>
     request<{ model: Model }>(`${sessionPath(id)}/model`, post({ provider, model, reasoning_effort })),
