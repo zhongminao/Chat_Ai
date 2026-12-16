@@ -89,7 +89,11 @@ async def lifespan(app: FastAPI):
     if catalog:
         await asyncio.to_thread(refresh_catalog, catalog, timeout=MODEL_REFRESH_TIMEOUT)
     with shutdown_signals(app.state.stopping):
-        yield
+        try:
+            yield
+        finally:
+            if close_processes := getattr(registry, "close_processes", None):
+                await asyncio.to_thread(close_processes)
 
 
 app = FastAPI(title="chat_ai", lifespan=lifespan)
@@ -168,6 +172,16 @@ async def watch(session_id: str, cursor: int | None = None, timeout: float = Que
         return registry.monitor(session_id).watch(cursor, timeout)
 
     return await asyncio.to_thread(poll)
+
+
+@app.get("/api/sessions/{session_id}/processes")
+def background_processes(session_id: str):
+    return {"processes": registry.background_processes(session_id)}
+
+
+@app.post("/api/sessions/{session_id}/processes/{process_id}/stop")
+def stop_process(session_id: str, process_id: str):
+    return {"stopped": registry.stop_process(session_id, process_id)}
 
 
 @app.get("/api/sessions/{session_id}/questions")

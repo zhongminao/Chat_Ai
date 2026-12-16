@@ -205,7 +205,8 @@ class SessionEventsTests(unittest.IsolatedAsyncioTestCase):
                 yield ModelChunk(tool_deltas=(
                     ToolCallDelta(index=0, id='fast', name='read_file', arguments=json.dumps({'path': str(fixture)})),
                     ToolCallDelta(index=1, id='bash', name='bash', arguments=json.dumps({
-                        'command': f"while [ ! -f resume-tool ]; do sleep .01; done; printf '%s' '{marker}'", 'timeout': 5,
+                        'command': f"while [ ! -f resume-tool ]; do sleep .01; done; printf '%s' '{marker}'",
+                        'yield_time_ms': 5000,
                     })),
                 ))
             else:
@@ -226,7 +227,7 @@ class SessionEventsTests(unittest.IsolatedAsyncioTestCase):
                     await stream.aclose()
                     break
             self.assertTrue(self.runtime.busy)
-            (Path(self.temp.name) / 'resume-tool').touch()
+            (self.runtime.session.workspace / 'resume-tool').touch()
             await asyncio.wait_for(asyncio.to_thread(self.registry.wait), 5)
 
         cursor = received[-1]['seq']

@@ -1,3 +1,4 @@
+from ..tools.result import model_tool_text
 from .message_updates import assistant_message, correction_message, mailbox_notice, time_notice
 from ..tools.schema import ToolCallAssembler
 from ..model.request_messages import build_user_message, build_tool_message
@@ -80,7 +81,7 @@ def _restore(events: list[dict], initial: list[dict], *, tool_names=True, runtim
                 messages.append({"role": "assistant", "content": content})
         elif kind == "tool.completed":
             images = [image["id"] for image in event.get("model_images", [])]
-            message = build_tool_message(event["callId"], event["result"], images)
+            message = build_tool_message(event["callId"], model_tool_text(event["result"], event.get("execution")), images)
             messages.append({**message, "name": event["tool"]} if tool_names else message)
             pending.discard(event["callId"])
     close_pending()

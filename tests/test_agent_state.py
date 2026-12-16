@@ -279,10 +279,95 @@ class AgentStateTests(unittest.TestCase):
             workspace = runtime.session.directory / 'workspace'
             self.assertEqual(runtime.session.workspace, workspace)
             tools = runtime.agent.tools
-            self.assertEqual(tools.call('bash', {'command': 'pwd'}).strip(), str(workspace))
+            self.assertEqual(tools.call('bash', {'command': 'pwd'}).text.strip(), str(workspace))
             tools.call('write_file', {'path': 'result.txt', 'content': label})
             self.assertIn(label, tools.call('read_file', {'path': 'result.txt'}))
         self.assertEqual((self.session.session.workspace / 'result.txt').read_text(), 'main')
+
+    def test_shell_command_can_set_its_own_time_limit(self):
+        self.agent.context_config = {"enabled": False}
+        expected = "started\n"
+
+        def stream(client, model, messages, schemas, **kwargs):
+            if messages[-1]["role"] == "user":
+                args = {"command": "echo started; timeout --foreground .2s sleep 30", "yield_time_ms": 2000}
+                yield ModelChunk(tool_deltas=(ToolCallDelta(id="timeout", name="bash", arguments=json.dumps(args)),))
+            else:
+                self.assertEqual(messages[-1]["role"], "tool")
+                receipt = json.loads(messages[-1]["content"])
+                self.assertEqual(receipt["output"], expected)
+                self.assertEqual(receipt["status"], "exited")
+                self.assertEqual(receipt["exit_code"], 124)
+                yield ModelChunk(content="timeout received")
+
+        with patch("agent.workflows.turn.nodes.stream", side_effect=stream):
+            self.session.enqueue("run a command that times out")
+            self.registry.wait()
+        records = self.session.session.events.read()
+        self.assertEqual([e["result"] for e in records if e["type"] == "tool.completed"], [expected])
+        self.assertEqual([e["process"]["reason"] for e in records if e["type"] == "tool.process"],
+                         ["running", "exited"])
+        self.assertEqual(records[-1]["type"], "turn.completed")
+        self.assertEqual(restore_model_messages(records, self.agent.state["messages"][0]),
+                         self.agent.state["messages"])
+
+    def test_bash_session_survives_model_round_and_replays_receipts(self):
+        self.agent.context_config = {"enabled": False}
+        self.agent.max_rounds = 3
+        receipts = []
+
+        def stream(client, model, messages, schemas, **kwargs):
+            if messages[-1]["role"] == "user":
+                name, args = "bash", {"command": 'echo ready; read -r value; printf "%s" "$value"',
+                                      "yield_time_ms": 200}
+            else:
+                receipt = json.loads(messages[-1]["content"])
+                receipts.append(receipt)
+                if receipt["status"] != "running":
+                    yield ModelChunk(content="input received")
+                    return
+                name, args = "write_stdin", {"session_id": receipt["session_id"], "chars": "value\n"}
+            yield ModelChunk(tool_deltas=(ToolCallDelta(id=name, name=name, arguments=json.dumps(args)),))
+
+        with patch("agent.workflows.turn.nodes.stream", side_effect=stream):
+            self.session.enqueue("send some input")
+            self.registry.wait()
+        self.assertEqual([(r["status"], r["output"]) for r in receipts], [("running", "ready\n"), ("exited", "value")])
+        self.assertEqual(receipts[0]["session_id"], receipts[1]["session_id"])
+        events = self.session.session.events.read()
+        completed = [e for e in events if e["type"] == "tool.completed"]
+        self.assertEqual([(e["tool"], e["round"]) for e in completed], [("bash", 0), ("write_stdin", 1)])
+        self.assertTrue(all(e["durationMs"] >= 0 for e in completed))
+        self.assertEqual(restore_model_messages(events, self.agent.state["messages"][0]), self.agent.state["messages"])
+
+    def test_bash_session_survives_user_turn_and_can_be_resumed_in_the_next(self):
+        self.agent.context_config = {"enabled": False}
+        session_id = None
+
+        def stream(client, model, messages, schemas, **kwargs):
+            nonlocal session_id
+            if messages[-1]["role"] == "user":
+                if session_id is None:
+                    name, args = "bash", {"command": 'read -r value; echo "$value"', "yield_time_ms": 100}
+                else:
+                    name, args = "write_stdin", {"session_id": session_id, "chars": "resumed\n"}
+                yield ModelChunk(tool_deltas=(ToolCallDelta(id=name, name=name, arguments=json.dumps(args)),))
+            else:
+                receipt = json.loads(messages[-1]["content"])
+                session_id = receipt["session_id"]
+                yield ModelChunk(content=receipt["output"].strip() or "running in background")
+
+        with patch("agent.workflows.turn.nodes.stream", side_effect=stream):
+            self.session.enqueue("start a process")
+            self.registry.wait()
+            self.assertEqual(self.session.processes.snapshot()[0]["status"], "running")
+            self.session.enqueue("continue")
+            self.registry.wait()
+        events = self.session.session.events.read()
+        self.assertEqual([e["answer"] for e in events if e["type"] == "turn.completed"],
+                         ["running in background", "resumed"])
+        self.assertEqual([e["process"]["reason"] for e in events if e["type"] == "tool.process"], ["running", "exited"])
+        self.assertEqual(restore_model_messages(events, self.agent.state["messages"][0]), self.agent.state["messages"])
 
     def test_large_bash_output_is_saved_and_the_turn_continues(self):
         import shlex
@@ -297,7 +382,7 @@ class AgentStateTests(unittest.TestCase):
                     arguments=json.dumps({"command": command})),))
             else:
                 self.assertEqual(messages[-1]["role"], "tool")
-                self.assertIn("[spill]", messages[-1]["content"])
+                self.assertIn("[spill]", json.loads(messages[-1]["content"])["output"])
                 self.assertLess(len(messages[-1]["content"]), 12000)
                 path, = (self.agent.workspace / ".spill").glob("*.log")
                 self.assertEqual(path.read_text(), "x" * 20000 + "\n")

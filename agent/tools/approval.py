@@ -9,8 +9,9 @@ from ..core.cancellation import RunCancelled
 MODES = {"audit", "full_access"}
 
 
-def requires_approval(name: str, is_mcp: bool) -> bool:
-    return is_mcp or name in {"write_file", "edit_file", "bash", "enable_mcp"}
+def requires_approval(name: str, is_mcp: bool, arguments: dict) -> bool:
+    return (is_mcp or name in {"write_file", "edit_file", "bash", "enable_mcp"}
+            or (name == "write_stdin" and bool(arguments.get("chars"))))
 
 
 class ApprovalGate:
@@ -58,7 +59,7 @@ class ApprovalGate:
     def request(self, name, arguments, context, *, session_id, run_id, call_id, is_mcp, workspace=None) -> bool:
         if context:
             context.cancellation.raise_if_cancelled()
-        if not requires_approval(name, is_mcp):
+        if not requires_approval(name, is_mcp, arguments):
             return "approved"
         with self._condition:
             if self._mode == "full_access":

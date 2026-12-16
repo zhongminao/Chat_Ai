@@ -68,19 +68,21 @@ export function MessageList({ footer, items, busy, loading, assistantId, session
     const content = contentBox.current;
     if (!content) return;
     let contentHeight = content.offsetHeight;
+    let footerHeight = footerBox.current?.offsetHeight ?? 0;
     const measure = () => {
       const element = viewport.current;
       const footerElement = footerBox.current;
       if (area.current && footerElement) {
         const limit = area.current.clientHeight * 0.65;
         footerElement.style.setProperty('--composer-height-limit', `${limit}px`);
-        footerElement.classList.toggle('is-tall', Boolean(footerElement.firstElementChild && footerElement.firstElementChild.scrollHeight > limit));
+        footerElement.classList.toggle('is-tall', (footerElement.firstElementChild?.scrollHeight ?? 0) > limit);
       }
-      // A growing composer only changes the visible pane, not the message scroll position.
       const grew = content.offsetHeight > contentHeight;
+      const footerResized = (footerElement?.offsetHeight ?? 0) !== footerHeight;
       contentHeight = content.offsetHeight;
+      footerHeight = footerElement?.offsetHeight ?? 0;
       if (element && follow.current && !anchor.current) {
-        if (grew && element.scrollHeight > element.clientHeight) element.scrollTop = element.scrollHeight;
+        if ((grew || footerResized) && element.scrollHeight > element.clientHeight) element.scrollTop = element.scrollHeight;
         if (!loading && !loadingMore && !historyError && hasMore && onLoadMore
             && autoHistory.current.pages < 3 && autoHistory.current.revision !== revision
             && element.scrollHeight <= element.clientHeight + 2) {
@@ -92,7 +94,8 @@ export function MessageList({ footer, items, busy, loading, assistantId, session
     const observer = new ResizeObserver(measure);
     observer.observe(content);
     if (area.current) observer.observe(area.current);
-    if (footerBox.current?.firstElementChild) observer.observe(footerBox.current.firstElementChild);
+    const composer = footerBox.current?.firstElementChild;
+    if (composer) observer.observe(composer);
     measure();
     return () => observer.disconnect();
   }, [loading, hasItems, loadingMore, historyError, hasMore, revision, onLoadMore]);
@@ -137,48 +140,48 @@ export function MessageList({ footer, items, busy, loading, assistantId, session
         if (!follow.current) autoHistory.current.pages = 3;
         setAway(!follow.current);
       }}>
-      <div ref={contentBox} className="message-body">
-      <div className="message-thread" role="log" aria-label="对话" aria-busy={loading}>
-        {(hasMore || historyError) && !loading && <div className="load-more-history">
-          {hasMore && <button disabled={loadingMore} onClick={() => {
-            autoHistory.current.pages = 3;
-            const element = viewport.current;
-            if (element) { anchor.current = { height: element.scrollHeight, top: element.scrollTop }; follow.current = false; }
-            onLoadMore?.();
-          }}>{loadingMore ? '正在加载…' : '加载更多历史'}</button>}
-          {historyError && <span role="alert">{historyError}</span>}
-        </div>}
-        {loading && !hasItems ? <div className="empty-state"><span className="loading-dot" />加载会话…</div>
-          : !hasItems ? <div className="empty-state"><div className="welcome-mark"><Icon name="chat" size={26} /></div>
-            <h1>开始一段对话</h1><p>发送消息，与 agent 一起处理任务。</p></div>
-          : <div className="message-list">{items.map((item, index) => <Fragment key={item.id}>
-            {index === progressIndex && progress}
-            {item.kind === 'report'
-            ? <ReportCard key={item.id} item={item} sessionId={sessionId} disclosures={disclosures}>
-              {item.process.map((_, index) => renderExecutionAt(item.process, index))}
-            </ReportCard>
-            : item.kind === 'context'
-              ? <div key={item.id} className={`context-marker ${item.status}`} role="status" title={item.reason}>
-                <Icon name="compact" size={16} />
-                {({ running: '正在自动压缩上下文', completed: '上下文已自动压缩', failed: '上下文自动压缩失败',
-                  cancelled: '上下文自动压缩已取消', interrupted: '上下文自动压缩已中断' })[item.status]}
-              </div>
-              : renderExecutionAt(items, index)}
-          </Fragment>)}
-            {progressIndex === items.length && progress}
-            {outbox.map(message => <article key={`user:${message.id}`} className="message user" aria-label="你的消息">
-              {sessionId && message.images.length > 0 && <MessageImages ids={message.images} assets={images} sessionId={sessionId} />}
-              <div className="message-content">{message.content || (message.files.length ? '附件' : '')}</div>
-              {message.retry && <button type="button" className="icon-button message-retry" title="重试发送" aria-label="重试发送"
-                onClick={() => onRetry?.(message.id)}><Icon name="refresh" size={16} /></button>}
-            </article>)}
+      <div className="message-body">
+        <div ref={contentBox} className="message-thread" role="log" aria-label="对话" aria-busy={loading}>
+          {(hasMore || historyError) && !loading && <div className="load-more-history">
+            {hasMore && <button disabled={loadingMore} onClick={() => {
+              autoHistory.current.pages = 3;
+              const element = viewport.current;
+              if (element) { anchor.current = { height: element.scrollHeight, top: element.scrollTop }; follow.current = false; }
+              onLoadMore?.();
+            }}>{loadingMore ? '正在加载…' : '加载更多历史'}</button>}
+            {historyError && <span role="alert">{historyError}</span>}
           </div>}
+          {loading && !hasItems ? <div className="empty-state"><span className="loading-dot" />加载会话…</div>
+            : !hasItems ? <div className="empty-state"><div className="welcome-mark"><Icon name="chat" size={26} /></div>
+              <h1>开始一段对话</h1><p>发送消息，与 agent 一起处理任务。</p></div>
+            : <div className="message-list">{items.map((item, index) => <Fragment key={item.id}>
+              {index === progressIndex && progress}
+              {item.kind === 'report'
+              ? <ReportCard key={item.id} item={item} sessionId={sessionId} disclosures={disclosures}>
+                {item.process.map((_, index) => renderExecutionAt(item.process, index))}
+              </ReportCard>
+              : item.kind === 'context'
+                ? <div key={item.id} className={`context-marker ${item.status}`} role="status" title={item.reason}>
+                  <Icon name="compact" size={16} />
+                  {({ running: '正在自动压缩上下文', completed: '上下文已自动压缩', failed: '上下文自动压缩失败',
+                    cancelled: '上下文自动压缩已取消', interrupted: '上下文自动压缩已中断' })[item.status]}
+                </div>
+                : renderExecutionAt(items, index)}
+            </Fragment>)}
+              {progressIndex === items.length && progress}
+              {outbox.map(message => <article key={`user:${message.id}`} className="message user" aria-label="你的消息">
+                {sessionId && message.images.length > 0 && <MessageImages ids={message.images} assets={images} sessionId={sessionId} />}
+                <div className="message-content">{message.content || (message.files.length ? '附件' : '')}</div>
+                {message.retry && <button type="button" className="icon-button message-retry" title="重试发送" aria-label="重试发送"
+                  onClick={() => onRetry?.(message.id)}><Icon name="refresh" size={16} /></button>}
+              </article>)}
+            </div>}
+        </div>
+        <div ref={footerBox} className="workspace-bottom">
+          {footer}
+          {away && <button className="scroll-bottom" onClick={bottom}><Icon name="down" size={16} />回到最新消息</button>}
+        </div>
       </div>
-      </div>
-    </div>
-    <div ref={footerBox} className="workspace-bottom">
-      {footer}
-      {away && <button className="scroll-bottom" onClick={bottom}><Icon name="down" size={16} />回到最新消息</button>}
     </div>
   </div>;
 }

@@ -68,6 +68,7 @@ class AgentRuntime:
                                      template=self.system_template, workspace=self.workspace)
 
     def close(self) -> None:
+        self.tools.processes.close()
         self.catalog.close()
 
     def apply(self, update: StateUpdate) -> None:

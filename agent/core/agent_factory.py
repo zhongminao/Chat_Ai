@@ -51,7 +51,7 @@ def build_agent(runtime) -> AgentRuntime:
     for event in runtime.session.events.read():
         if event["type"] == "mcp.enabled" and event.get("url") and event["alias"] not in config.mcp:
             servers[event["alias"]] = event["url"]
-    tools = ToolRouter(workspace, McpClient(servers),
+    tools = ToolRouter(workspace, McpClient(servers), processes=runtime.processes,
                        read_file_config=config.read_file,
                        storage_dir=config.storage_dir, skill_search_config=config.skill_search,
                        web_search_config=config.mcp.get("web", {}).get("search", {}),

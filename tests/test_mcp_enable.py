@@ -97,7 +97,7 @@ class McpEnableTests(unittest.TestCase):
             self.assertIn('already enabled', router.call('enable_mcp', {'url': 'http://later/mcp'}))
             self.assertEqual(listing.call_count, 2)
             self.assertIn('HTTP(S)', router.call('enable_mcp', {'url': 'file:///no'}))
-        self.assertTrue(requires_approval('enable_mcp', False))
+        self.assertTrue(requires_approval('enable_mcp', False, {}))
 
     def test_default_config_and_new_url_visible_next_model_request_same_turn(self):
         configured = types.Tool(name='configured', input_schema={'type': 'object'})

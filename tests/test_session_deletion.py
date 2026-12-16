@@ -106,6 +106,32 @@ class SessionDeletionTests(unittest.TestCase):
                 finally:
                     active.busy = False
 
+    def test_background_process_api_scopes_stop_and_cleans_up_on_delete_and_shutdown(self):
+        main = self.create()
+        child = self.create(main)
+        other = self.create()
+        launches = [(rt, rt.processes.start(None, 'read -r value', yield_time_ms=50).execution['session_id'])
+                    for rt in (main, child, other)]
+        main_id, child_id, other_id = [identifier for _, identifier in launches]
+        for rt in (main, child, other):
+            self.assertFalse(rt.busy)
+        with patch.object(web, 'registry', self.registry), patch.object(web, 'session_store', self.registry.store), \
+             TestClient(web.app) as client:
+            path = f'/api/sessions/{main.session.id}'
+            child_path = f'/api/sessions/{child.session.id}'
+            items = client.get(path + '/processes').json()['processes']
+            self.assertEqual({(p['id'], p['session_id'], p['status']) for p in items},
+                             {(main_id, main.session.id, 'running'), (child_id, child.session.id, 'running')})
+            self.assertEqual(client.post(path + f'/processes/{child_id}/stop').json(), {'stopped': False})
+            self.assertEqual(client.post(child_path + f'/processes/{child_id}/stop').json(), {'stopped': True})
+            self.assertEqual(child.processes.snapshot()[0]['status'], 'cancelled')
+            self.assertEqual(main.processes.snapshot()[0]['status'], 'running')
+            self.assertEqual(other.processes.snapshot()[0]['id'], other_id)
+            self.assertEqual(client.delete(path).status_code, 200)
+            self.assertEqual(main.processes.snapshot(), [])
+            self.assertEqual(child.processes.snapshot(), [])
+        self.assertEqual(other.processes.snapshot(), [])
+
     def test_deleting_one_child_keeps_parent_and_sibling_and_updates_monitor(self):
         main = self.create()
         child = self.create(main)

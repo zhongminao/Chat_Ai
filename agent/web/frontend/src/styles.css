@@ -51,7 +51,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .sidebar-empty { padding: 8px 10px; font-size: 13px; }
 .workspace { flex: 1; min-width: 0; min-height: 0; height: 100%; display: flex; flex-direction: column; position: relative; isolation: isolate; }
 .workspace-top { flex: none; position: relative; z-index: 2; background: var(--surface); }
-.workspace-bottom { position: relative; z-index: 2; flex: none; display: flex; flex-direction: column; background: var(--surface); }
+.workspace-bottom { position: sticky; bottom: 0; z-index: 2; flex: none; display: flex; flex-direction: column; background: var(--surface); }
 .workspace-bottom.is-tall > .composer-wrap { max-height: var(--composer-height-limit); overflow-y: auto; }
 .sidebar-open-no-header { position: absolute; top: 12px; left: 12px; z-index: 3; }
 .workspace-header { flex: none; display: flex; align-items: center; gap: 12px; height: 64px; padding: 0 28px; border-bottom: 1px solid #f2f3f5; }
@@ -277,3 +277,15 @@ button { -webkit-tap-highlight-color: transparent; }
 .question-answer-label { margin-bottom: 4px; color: var(--muted); font-size: 12px; }
 .question-answer { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.5; }
 .question-error { color: #a83737; font-size: 12px; margin: 6px 0 0; }
+
+.workspace-header[hidden] { display: none; }
+.watch-menu { position: relative; }
+.watch-menu > summary { cursor: pointer; padding: 6px; border-radius: 6px; }
+.watch-menu > summary:hover { background: #edf1f8; }
+.watch-list { position: absolute; z-index: 31; top: calc(100% + 6px); right: 0; width: min(380px, calc(100vw - 28px)); max-height: min(380px, 55dvh); overflow: auto; overscroll-behavior: contain; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: 0 4px 16px #20212412; white-space: normal; }
+.watch-list section + section { margin-top: 12px; }
+.watch-list ul { list-style: none; padding: 0; margin: 4px 0 0; }
+.watch-list li { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 5px 0; }
+.watch-list li > button { max-width: 78%; overflow-wrap: anywhere; }
+.watch-process { min-width: 0; }
+.watch-process code { display: block; color: #202124; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

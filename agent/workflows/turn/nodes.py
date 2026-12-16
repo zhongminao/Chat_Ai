@@ -5,6 +5,7 @@ import uuid
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
+from time import monotonic
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 from zoneinfo import ZoneInfo
 
@@ -22,7 +23,7 @@ from ...model.openai_compatible import stream
 from ...model.responses import stream as responses_stream
 from ...model.stream_guard import ModelStreamGuard
 from ...model.tokens import count_request_tokens
-from ...tools.result import normalize_result
+from ...tools.result import model_tool_text, normalize_result
 from ...tools.schema import ToolCall, ToolCallAssembler
 from ...tools.spill import spill_tool_output
 
@@ -267,10 +268,13 @@ def finalize(_state: TurnState, runtime: Runtime[TurnContext]) -> Command[Litera
 
 
 def _run_tool(agent, context, run_id, call):
+    started = monotonic()
+    round_no = transitions.execution(agent.state)["round"]
     with agent.steering.lock:
         if transitions.after_tools(agent.state) != "submit":
             _require_running_step(agent, context)
-        agent.log.append("tool.requested", runId=run_id, tool=call.name, callId=call.id, arguments=call.arguments)
+        agent.log.append("tool.requested", runId=run_id, tool=call.name, callId=call.id,
+                         round=round_no, arguments=call.arguments)
     if call.name == "bash":
         context = replace(context, on_process=lambda process: agent.log.append(
             "tool.process", runId=run_id, tool=call.name, callId=call.id, process=process,
@@ -295,7 +299,8 @@ def _run_tool(agent, context, run_id, call):
         workspace=agent.workspace,
         directory=str(agent.spill.get("directory", ".spill")),
     )
-    _tool_result(agent, run_id, call, result, output.model_images)
+    _tool_result(agent, run_id, call, result, output.model_images, execution=output.execution,
+                 duration_ms=round((monotonic() - started) * 1000))
 
 
 def _turn_stopped(agent, context):
@@ -316,11 +321,17 @@ def _cancel_tools(agent, run_id, calls):
         _tool_result(agent, run_id, call, "[tool cancelled] Turn was stopped before this tool completed.")
 
 
-def _tool_result(agent, run_id, call, result, images=(), *, status=None):
+def _tool_result(agent, run_id, call, result, images=(), *, status=None, execution=None, duration_ms=None):
     fields = {"status": status} if status else {}
+    if execution is not None:
+        fields["execution"] = execution
+    if duration_ms is not None:
+        fields["durationMs"] = duration_ms
     agent.log.append("tool.completed", runId=run_id, tool=call.name, callId=call.id,
+                     round=transitions.execution(agent.state)["round"],
                      result=result, model_images=list(images), **fields)
-    agent.apply(message_updates.receive_tool(agent.state, call.id, result, [image["id"] for image in images]))
+    model_result = model_tool_text(result, execution)
+    agent.apply(message_updates.receive_tool(agent.state, call.id, model_result, [image["id"] for image in images]))
 
 
 def _require_running_step(agent, context):

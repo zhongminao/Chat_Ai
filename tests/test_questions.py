@@ -65,7 +65,7 @@ class QuestionTests(unittest.TestCase):
         self.assertNotIn('ask_user', [s['function']['name'] for s in TOOL_SCHEMAS])
         self.assertNotIn('ask_user', [s['function']['name'] for s in ToolRouter(self.root).schemas])
         self.assertIn('ask_user', [s['function']['name'] for s in self.router.schemas])
-        self.assertFalse(requires_approval('ask_user', False))
+        self.assertFalse(requires_approval('ask_user', False, {}))
         parameters = ASK_USER_SCHEMA['function']['parameters']
         self.assertEqual(parameters['required'], ['question'])
         self.assertFalse(parameters['additionalProperties'])

@@ -1,8 +1,8 @@
-import type { AgentEvent, ContextUsage, HistoryPage, ImageAsset, Model, SessionState, ToolProcess, QuestionOption, QuestionAnswer, PendingGuidance } from '../api/types';
+import type { AgentEvent, ContextUsage, HistoryPage, ImageAsset, Model, SessionState, ToolProcess, ShellExecution, QuestionOption, QuestionAnswer, PendingGuidance } from '../api/types';
 
 export type TextItem = { id: string; kind: 'text'; role: 'user' | 'assistant'; content: string; images?: string[]; videos?: string[];
   guidance?: 'queued' | 'applied' | 'undelivered'; urgent?: boolean; guidanceDraft?: PendingGuidance['draft']; guidanceRunId?: string };
-export type ToolItem = { id: string; kind: 'tool'; name: string; callId?: string; arguments?: unknown; result?: unknown; readImageIds?: string[]; process?: ToolProcess; status: 'running' | 'completed' | 'interrupted' | 'skipped' | 'rejected' };
+export type ToolItem = { id: string; kind: 'tool'; name: string; callId?: string; arguments?: unknown; result?: unknown; readImageIds?: string[]; process?: ToolProcess; execution?: ShellExecution; status: 'running' | 'completed' | 'interrupted' | 'skipped' | 'rejected' };
 export type ExecutionItem = TextItem | ToolItem;
 export type ContextCompactionItem = { id: string; kind: 'context'; status: 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'; reason?: string };
 export type ReportItem = { id: string; kind: 'report'; content: string; process: ExecutionItem[]; durationSeconds: number | null };
@@ -196,7 +196,7 @@ function upsertTool(items: Item[], event: ToolEvent): Item[] {
   const id = toolKey(event);
   const patch: Partial<ToolItem> = event.type === 'tool.requested' ? { arguments: event.arguments }
     : event.type === 'tool.process' ? { process: event.process } : {
-      result: event.result,
+      result: event.result, execution: event.execution,
       readImageIds: [...new Set(eventImages(event).map(image => image.id))],
       status: event.status ?? (String(event.result).startsWith('[tool cancelled]') ? 'interrupted'
         : String(event.result).startsWith('[tool denied]') ? 'rejected' : 'completed'),

@@ -22,6 +22,13 @@ def main() -> None:
 
     config = load()
     registry = SessionRegistry(config)
+    try:
+        run(args, registry)
+    finally:
+        registry.close_processes()
+
+
+def run(args, registry: SessionRegistry) -> None:
     refresh_catalog(registry.catalog)
     session_store = registry.store
     try:
@@ -65,6 +72,7 @@ def main() -> None:
 
     print("输入 /model provider model 切换模型；输入 /exit 或 /quit 退出。")
     print("输入 /rename 新名称 修改当前会话名称。")
+    print("后台进程：/processes 列表；/stop-process <ID> 停止单个进程。")
     print('执行期间直接输入补充要求即可引导；Ctrl+C 或 /stop 停止当前执行。')
     print("图片：/image 文件路径；/images；/send；/clear-images。")
     print("审批：/access audit|full_access；/approvals；/approve <审批ID>；/reject <审批ID>；/stop <会话ID>。")
@@ -100,6 +108,15 @@ def main() -> None:
             continue
 
         parts = text.split(maxsplit=1)
+        if text == '/processes':
+            for process in registry.background_processes(session.id):
+                print(f"{process['id']} {process['status']} {process['title']}")
+            continue
+        if parts[0] == '/stop-process':
+            matches = [p for p in registry.background_processes(session.id) if len(parts) == 2 and p['id'] == parts[1]]
+            stopped = matches and registry.stop_process(matches[0]['session_id'], matches[0]['id'])
+            print('已停止后台进程。' if stopped else '没有匹配的运行中进程。')
+            continue
         if parts[0] == "/rename":
             try:
                 title = session_store.update(session.id, title=parts[1] if len(parts) == 2 else "")["title"]

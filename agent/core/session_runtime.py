@@ -17,6 +17,7 @@ from ..agentsessionstate.commands import SwitchModel
 from ..agentsessionstate.state import AgentState, StateUpdate
 from ..agentsessionstate import transitions
 from ..tools.approval import ApprovalGate
+from ..tools.processes import ProcessSessions
 from ..tools.questions import QuestionGate
 
 
@@ -34,6 +35,7 @@ class SessionRuntime:
         self.bus = EventBus()
         self.session = registry.store.open(session_id, self.bus.publish)
         self.session.workspace.mkdir(exist_ok=True)
+        self.processes = ProcessSessions(self.session.workspace)
         self.meta = registry.store.metadata(session_id)
         records = self.session.events.read()
         self.parent_session_id = self.meta.get("parent_session_id")
@@ -268,6 +270,8 @@ class SessionRuntime:
                 try:
                     if self._agent is not None:
                         self._agent.close()
+                    else:
+                        self.processes.close()
                 finally:
                     self.queue.task_done()
                 return

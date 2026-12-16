@@ -8,6 +8,7 @@ import { MessageList } from '../features/conversation/MessageList';
 import { Composer } from '../features/conversation/Composer';
 import { Icon } from '../ui/Icon';
 import { WatchStatus } from '../features/watch/WatchStatus';
+import { useBackgroundProcesses } from '../features/watch/useBackgroundProcesses';
 import { AgentTabs } from '../features/sessions/AgentTabs';
 import { useApprovals } from '../features/approvals/useApprovals';
 import { ApprovalPanel } from '../features/approvals/ApprovalPanel';
@@ -26,6 +27,8 @@ export function App() {
   const current = sessions.sessions.find(item => item.id === sessions.selected);
   const mainId = current?.parent_session_id ?? sessions.selected;
   const hasChildAgents = Boolean(mainId && sessions.sessions.some(item => item.parent_session_id === mainId));
+  const processes = useBackgroundProcesses(mainId);
+  const hasHeader = hasChildAgents || processes.items.length > 0;
   const readOnly = Boolean(current?.parent_session_id || conversation.session?.parent_session_id);
   const error = sessions.error || (isDraft ? newConversation.error : conversation.error || approvals.error);
   const waitingCallIds = (approvals.snapshot?.pending ?? []).filter(item => item.sessionId === sessions.selected).map(item => item.callId);
@@ -45,18 +48,17 @@ export function App() {
       activeBusy={conversation.ready ? conversation.busy : undefined}
       onClose={closeSidebar} onSelect={id => { sessions.select(id); setSidebarOpen(false); }}
       onCreate={() => { sessions.select(null); setSidebarOpen(false); }} onDelete={id => { void sessions.remove(id).then(removed => { if (removed) conversation.clearOutbox(id); }); }} />
-    <main className={`workspace${hasChildAgents ? "" : " no-agent-header"}`}>
+    <main className={`workspace${hasHeader ? "" : " no-agent-header"}`}>
       <div className="workspace-top">
-        {hasChildAgents ? <header className="workspace-header">
+        <header className="workspace-header" hidden={!hasHeader}>
           <button className="icon-button sidebar-open" aria-label="打开会话列表" aria-controls="session-sidebar" onClick={openSidebar}><Icon name="menu" /></button>
           <AgentTabs sessions={sessions.sessions} selected={sessions.selected} onSelect={sessions.select}>
-            <WatchStatus sessionId={mainId} onChange={() => { void sessions.refresh(); }} />
+            <WatchStatus key={mainId} sessionId={mainId} processes={processes.items} onStop={processes.stop}
+              onChange={() => { void sessions.refresh(); }} onSelect={sessions.select} />
           </AgentTabs>
-        </header> : <>
-          <div hidden><WatchStatus sessionId={mainId} onChange={() => { void sessions.refresh(); }} /></div>
-          <button className="icon-button sidebar-open sidebar-open-no-header" aria-label="打开会话列表" aria-controls="session-sidebar"
-            onClick={openSidebar}><Icon name="menu" /></button>
-        </>}
+        </header>
+        {!hasHeader && <button className="icon-button sidebar-open sidebar-open-no-header" aria-label="打开会话列表" aria-controls="session-sidebar"
+          onClick={openSidebar}><Icon name="menu" /></button>}
         {error && <div className="error-banner" role="alert"><span>{error}</span>
           {!isDraft && conversation.error && !conversation.ready && <button onClick={conversation.retryHistory}>重新打开会话</button>}
           {sessions.error && <button onClick={sessions.retry}>重试</button>}

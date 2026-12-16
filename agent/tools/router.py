@@ -15,6 +15,7 @@ from ..workflows.web_search.graph import prepare_web_search
 from ..workflows.web_search.nodes import web_search_output
 from .executor import execute
 from .images import read_image
+from .processes import ProcessSessions
 from .result import ToolResult
 from .mcp.client import McpClient
 from .mcp.results import convert_result
@@ -27,8 +28,9 @@ SKILLS_ROOT = Path(__file__).resolve().parents[2] / "skills"
 
 
 class ToolRouter:
-    def __init__(self, workspace, mcp: McpClient | None = None, delegate=None, watch=None, images: ImageStore | None = None, approval=None, registry=None, session_id=None, read_file_config=None, web_search_config=None, ask_user=None, *, storage_dir=None, skill_search_config=None):
+    def __init__(self, workspace, mcp: McpClient | None = None, delegate=None, watch=None, images: ImageStore | None = None, approval=None, registry=None, session_id=None, read_file_config=None, web_search_config=None, ask_user=None, *, storage_dir=None, skill_search_config=None, processes=None):
         self.workspace = workspace
+        self.processes = processes if processes is not None else ProcessSessions(workspace)
         self.read_file_config = read_file_config or {}
         self.web_search_config = web_search_config or {}
         self.skill_search_config = skill_search_config or {}
@@ -190,6 +192,8 @@ class ToolRouter:
                         detail_limit=detail_limit,
                     )
                 return output
+            if name in {"bash", "write_stdin"}:
+                return execute(self.workspace, name, arguments, context, processes=self.processes)
             return execute(self.workspace, name, arguments, context, read_file_config=self.read_file_config,
                            allow_external_write=(name == "write_file" and decision == "full_access"))
         except RunCancelled:

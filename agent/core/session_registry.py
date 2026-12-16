@@ -90,7 +90,7 @@ class SessionRegistry:
                            "返回的 cursor 是当前主会话全部监控资源的版本号，不是 agent 编号；"
                            "等待变化时原样传入最近一次 watch 的 cursor，timeout 按需要选择，最多 86400 秒（1 天）；有变化会提前返回。"
                            "每次使用最新返回的 cursor；超时没有变化时保持不变。"
-                           "completed 时用 read_file 读取 result_path；failed/cancelled 时检查 error，并用 read_file 读取 events_path 核对已执行工作，再决定后续处理。"
+                           "completed 时读取 result_path；failed/cancelled 时检查 error，按需分段读取 events_path 核对已执行工作。"
                            "停止当前回复不会停止子任务；结果不会自动写入主对话。"}, ensure_ascii=False)
 
     def finished(self, child: SessionRuntime):
@@ -174,6 +174,28 @@ class SessionRegistry:
     def mailbox_unread_count(self, session_id: str) -> int:
         return self.mailbox.unread_count(session_id)
 
+    def background_processes(self, session_id: str) -> list[dict]:
+        with self.lock:
+            self.store.path(session_id)
+            runtimes = [rt for rt in self.items.values()
+                        if rt.session.id == session_id or rt.parent_session_id == session_id]
+        return [dict(process, session_id=rt.session.id, owner_title=rt.meta.get('title'))
+                for rt in runtimes for process in rt.processes.snapshot()]
+
+    def stop_process(self, session_id: str, process_id: str) -> bool:
+        with self.lock:
+            self.store.path(session_id)
+            rt = self.items.get(session_id)
+        return bool(rt and rt.processes.terminate(process_id))
+
+    def close_processes(self):
+        with self.lock:
+            runtimes = list(self.items.values())
+        for rt in runtimes:
+            rt.stop()
+        for rt in runtimes:
+            rt.processes.close()
+
     def delete(self, session_id: str):
         with self.lock, ExitStack() as locks:
             meta = self.store.metadata(session_id)
@@ -184,6 +206,8 @@ class SessionRegistry:
                 locks.enter_context(runtime.lock)
             if any(runtime.busy for runtime in runtimes):
                 raise SessionBusy("主会话或子任务正在运行，请先停止后再删除。")
+            for runtime in runtimes:
+                runtime.processes.close()
             self.store.delete(session_id, children=children)
             for runtime in runtimes:
                 runtime.closed = True

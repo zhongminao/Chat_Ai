@@ -30,6 +30,7 @@ function find(node: Node, predicate: (node: Node) => boolean): Node | undefined 
 
 let resize: () => void;
 let content: { offsetHeight: number };
+let footer: { offsetHeight: number };
 let viewport: { scrollTop: number; scrollHeight: number; clientHeight: number };
 function render() {
   hooks.index = 0;
@@ -41,7 +42,8 @@ function render() {
   }) as Node;
   const log = find(tree, node => node.props?.className === 'message-viewport')!;
   log.props.ref.current = viewport;
-  find(tree, node => node.props?.className === 'message-body')!.props.ref.current = content;
+  find(tree, node => node.props?.className === 'message-thread')!.props.ref.current = content;
+  find(log, node => node.props?.className === 'workspace-bottom')!.props.ref.current = footer;
   hooks.layouts.forEach(effect => effect());
   hooks.effects.forEach(effect => effect());
   return { scroll: () => log.props.onScroll(),
@@ -52,6 +54,7 @@ beforeEach(() => {
   hooks.refs = [];
   viewport = { scrollTop: 600, scrollHeight: 1000, clientHeight: 400 };
   content = { offsetHeight: 1000 };
+  footer = { offsetHeight: 100 };
   vi.stubGlobal('ResizeObserver', class {
     constructor(callback: () => void) { resize = callback; }
     observe() {}
@@ -98,18 +101,22 @@ describe('tool inspection scrolling', () => {
 
 
 describe('composer resizing', () => {
-  it('keeps the history scroll position while the user grows and shrinks a draft', () => {
+  it('keeps the latest message visible as the composer grows while following', () => {
     render();
     viewport.scrollTop = 600;
-    viewport.clientHeight = 280;
+    viewport.scrollHeight += 120;
+    footer.offsetHeight += 120;
     resize();
-    expect(viewport.scrollTop).toBe(600);
-    viewport.clientHeight = 400;
-    resize();
-    expect(viewport.scrollTop).toBe(600);
+    expect(viewport.scrollTop).toBe(1120);
+  });
 
-    viewport.scrollHeight = content.offsetHeight = 1200;
+  it('keeps the history scroll position as the composer grows while reading above', () => {
+    const view = render();
+    viewport.scrollTop = 200;
+    view.scroll();
+    viewport.scrollHeight += 120;
+    footer.offsetHeight += 120;
     resize();
-    expect(viewport.scrollTop).toBe(1200);
+    expect(viewport.scrollTop).toBe(200);
   });
 });

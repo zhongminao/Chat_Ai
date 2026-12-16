@@ -41,6 +41,7 @@ class ApprovalTests(unittest.TestCase):
         self.gate = ApprovalGate('audit', self.events.append)
         self.context = ExecutionContext(CancellationToken())
         self.router = ToolRouter(self.root, approval=partial(self.gate.request, session_id='main'))
+        self.addCleanup(self.router.processes.close)
 
     def start_call(self, name, arguments):
         result = []
@@ -90,13 +91,37 @@ class ApprovalTests(unittest.TestCase):
                 self.assertFalse(thread.is_alive())
                 if approved:
                     execute.assert_called_once_with(self.root, 'bash', {'command': 'printf reviewed'},
-                        self.context, read_file_config={}, allow_external_write=False)
+                        self.context, processes=self.router.processes)
                     self.assertEqual(result, ['executed'])
                 else:
                     execute.assert_not_called()
                     self.assertIn('[tool denied]', result[0])
         requested = [event for event in self.events.read() if event['type'] == 'approval.requested']
         self.assertEqual([event['tool'] for event in requested], ['bash', 'bash'])
+
+    def test_bash_approved_session_poll_and_input_have_distinct_permissions(self):
+        thread, result, item = self.start_call('bash', {
+            'command': 'echo ready; read -r value; echo "received: $value"', 'yield_time_ms': 200,
+        })
+        self.gate.resolve(item['id'], True)
+        thread.join(3)
+        session = result[0].execution['session_id']
+        args = {'session_id': session, 'chars': '', 'yield_time_ms': 100}
+        polled = self.router.call('write_stdin', args, self.context, run_id='run')
+        self.assertEqual(polled.execution['status'], 'running')
+
+        thread, result, item = self.start_call('write_stdin', {**args, 'chars': 'rejected\n'})
+        self.gate.resolve(item['id'], False)
+        thread.join(3)
+        self.assertIn('[tool denied]', result[0])
+
+        thread, result, item = self.start_call('write_stdin', {**args, 'chars': 'approved\n', 'yield_time_ms': 1000})
+        self.gate.resolve(item['id'], True)
+        thread.join(3)
+        self.assertEqual(result[0].text, 'received: approved\n')
+        self.assertEqual(result[0].execution['exit_code'], 0)
+        requests = [e['tool'] for e in self.events.read() if e['type'] == 'approval.requested']
+        self.assertEqual(requests, ['bash', 'write_stdin', 'write_stdin'])
 
     def test_unavailable_bash_does_not_request_approval_or_execute(self):
         self.router.schemas = [schema for schema in self.router.schemas
@@ -108,7 +133,7 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(self.gate.snapshot()['pending'], [])
 
     def test_wait_is_cancelled_and_bash_is_never_started(self):
-        with patch('agent.tools.executor.subprocess.Popen') as process:
+        with patch('agent.tools.processes.subprocess.Popen') as process:
             thread, result, item = self.start_call('bash', {'command': 'touch must-not-exist'})
             self.context.cancellation.cancel()
             thread.join(1)

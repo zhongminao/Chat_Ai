@@ -18,6 +18,11 @@ export interface WatchResource {
   status?: string; result_path?: string; error?: string; version: number; deleted?: boolean;
 }
 
+export interface BackgroundProcess {
+  id: string; session_id: string; title: string; owner_title?: string | null;
+  status: 'running' | 'exited' | 'cancelled' | 'error'; exit_code: number | null;
+}
+
 export interface WatchResult { cursor: number; changes: WatchResource[] }
 
 export interface Model {
@@ -83,6 +88,13 @@ export interface ImageAsset {
   size: number;
 }
 
+export interface ShellExecution {
+  status: 'running' | 'exited' | 'cancelled' | 'error';
+  session_id: string;
+  exit_code: number | null;
+  omitted_output_bytes?: number;
+}
+
 export interface ToolProcess {
   pid: number;
   pgid: number;
@@ -108,7 +120,7 @@ export type AgentEvent = EventEnvelope & (
   | { type: 'question.answered'; questionId: string; callId: string; answer: QuestionAnswer }
   | { type: 'question.cancelled'; questionId: string; callId: string }
   | { type: 'tool.process'; callId: string; tool: 'bash'; process: ToolProcess }
-  | { type: 'tool.completed'; callId: string; tool: string; result: unknown; status?: 'interrupted' | 'skipped'; model_images?: ImageAsset[] }
+  | { type: 'tool.completed'; callId: string; tool: string; result: unknown; status?: 'interrupted' | 'skipped'; execution?: ShellExecution; model_images?: ImageAsset[] }
   | { type: 'model.changed'; new: Model }
   | { type: 'agent.created'; session_id: string }
   | { type: 'report.submitted'; content: string }

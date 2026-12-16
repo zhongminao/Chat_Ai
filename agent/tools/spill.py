@@ -261,7 +261,7 @@ def spill_tool_output(
                        f"正文视图：{view_path.relative_to(workspace.resolve())}（{len(body.splitlines())} 行）\n"
                        f"原始结果：{relative}")
             return render_search(receipt)
-        receipt = f"\n[spill] Full output: {relative} ({total} lines). Use read_file with offset/limit."
+        receipt = f"\n[spill] Full output: {relative} ({total} lines). Read a needed range with `sed -n 'START,ENDp' -- PATH` (replace placeholders; quote the path)."
         return _bounded(excerpt, max(0, max_preview_chars - len(receipt))) + receipt
     except (OSError, ValueError):
         receipt = "\n[spill] 保存失败，以上为截断内容；完整内容定位不可用。"

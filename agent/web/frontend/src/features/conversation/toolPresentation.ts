@@ -6,6 +6,7 @@ const tools: Record<string, [string, string, IconName]> = {
   ask_user: ['向你提问', 'question', 'chat'],
   agent_correction: ['收到主 Agent 的纠偏', '', 'chat'],
   bash: ['Run command', 'command', 'terminal'],
+  write_stdin: ['Continue command', 'session_id', 'terminal'],
   read_file: ['Read file', 'path', 'file'], write_file: ['Write file', 'path', 'file'],
   edit_file: ['Edit file', 'path', 'edit'], read_image: ['View image', 'path', 'image'],
   search_skills: ['Search skills', 'query', 'search'],
@@ -28,6 +29,11 @@ export function toolPresentation(item: Pick<ToolItem, 'name' | 'arguments'>) {
 export function toolFailed(item: ToolItem): boolean {
   const process = item.process;
   if (item.status === 'interrupted' || item.status === 'skipped' || item.status === 'rejected') return false;
+  const run = item.execution;
+  if (run && item.name === 'write_stdin') {
+    return run.status === 'error' || run.status === 'cancelled'
+      || (run.status === 'exited' && run.exit_code !== null && run.exit_code !== 0);
+  }
   return (typeof item.result === 'string' && /^\[(?:tool|mcp) error\]/.test(item.result))
     || Boolean(process && ((process.exitCode !== null && process.exitCode !== 0)
       || (process.reason !== 'running' && process.reason !== 'exited')));

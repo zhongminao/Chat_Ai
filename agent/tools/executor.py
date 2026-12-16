@@ -1,18 +1,12 @@
 import os
-import selectors
-import signal
-import subprocess
-import time
 import uuid
 from pathlib import Path
 from typing import Any
 
 from ..core.cancellation import ExecutionContext, RunCancelled
+from .processes import ProcessSessions
+from .result import ToolResult
 from .spill import preview_lines
-
-
-DEFAULT_TIMEOUT = 30
-MAX_TIMEOUT = 86400
 
 
 def _path(root: Path, value: str, *, allow_external: bool = False) -> Path:
@@ -104,93 +98,6 @@ def edit_file(
     return f"edited {path}"
 
 
-def _terminate(process: subprocess.Popen) -> None:
-    # The shell may already have exited while its children still hold stdout.
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return
-    try:
-        process.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        pass
-    # Do not leave children behind just because the shell exited first.
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-
-
-def bash(
-    root: Path,
-    command: str,
-    context: ExecutionContext | None = None,
-    timeout: int = DEFAULT_TIMEOUT,
-) -> str:
-    if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= MAX_TIMEOUT:
-        raise ValueError(f"timeout must be an integer between 1 and {MAX_TIMEOUT} seconds")
-    _check(context)
-    process = subprocess.Popen(
-        ["/bin/bash", "--noprofile", "--norc", "-c", command],
-        cwd=root,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-    )
-    remove_callback = (
-        context.cancellation.add_callback(lambda: _terminate(process))
-        if context else lambda: None
-    )
-    selector = selectors.DefaultSelector()
-    output = bytearray()
-    deadline = time.monotonic() + timeout
-    reason = "error"
-
-    def report(reason: str) -> None:
-        if context and context.on_process:
-            context.on_process({"pid": process.pid, "pgid": process.pid,
-                                "exitCode": process.returncode, "reason": reason})
-
-    try:
-        report("running")
-        assert process.stdout is not None
-        selector.register(process.stdout, selectors.EVENT_READ)
-        while True:
-            _check(context)
-            if time.monotonic() >= deadline:
-                raise subprocess.TimeoutExpired(command, timeout)
-            ready = selector.select(timeout=0.2)
-            if ready:
-                chunk = os.read(process.stdout.fileno(), 65536)
-                if chunk:
-                    output.extend(chunk)
-                else:
-                    selector.unregister(process.stdout)
-            if process.poll() is not None and not selector.get_map():
-                break
-        _check(context)
-        reason = "exited"
-        text = output.decode(errors="replace")
-        if process.returncode:
-            return f"[tool error] exit code: {process.returncode}\n{text}".rstrip()
-        return text or f"exit code: {process.returncode}"
-    except subprocess.TimeoutExpired:
-        reason = "timeout"
-        raise
-    except RunCancelled:
-        reason = "cancelled"
-        raise
-    finally:
-        selector.close()
-        remove_callback()
-        if reason != "exited":
-            _terminate(process)
-        process.wait()
-        if process.stdout:
-            process.stdout.close()
-        report(reason)
-
-
 def execute(
     root: Path,
     name: str,
@@ -199,16 +106,18 @@ def execute(
     *,
     read_file_config: dict | None = None,
     allow_external_write: bool = False,
-) -> str:
+    processes: ProcessSessions | None = None,
+) -> str | ToolResult:
     functions = {
         "read_file": read_file,
         "write_file": write_file,
         "edit_file": edit_file,
-        "bash": bash,
     }
-    if name not in functions:
-        raise ValueError(f"unknown tool: {name}")
     try:
+        if name in {"bash", "write_stdin"}:
+            if processes is None:
+                raise ValueError("Bash process manager is unavailable")
+            return processes.call(name, arguments, context)
         if name == "read_file":
             options = {**(read_file_config or {}), **arguments}
             return read_file(root, context=context, **options)
