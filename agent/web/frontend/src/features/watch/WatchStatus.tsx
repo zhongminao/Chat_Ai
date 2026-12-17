@@ -39,7 +39,7 @@ export function WatchStatus({ sessionId, onChange, processes = [], onStop, onSel
         {processes.length > 0 && <section aria-label="后台进程"><strong>后台进程</strong>
           <ul>{processes.map(process => <li key={process.id}>
             <div className="watch-process"><code title={process.title}>{process.title || 'Bash'}</code>
-              <small>{process.session_id === sessionId ? '主助手' : (process.owner_title || '子助手')} · {statusLabels[process.status]}
+              <small>{process.session_id === sessionId ? '主助手' : (process.owner_title || '子助手')}{process.tty ? ' · PTY' : ''} · {statusLabels[process.status]}
                 {process.exit_code !== null && ` · 退出码 ${process.exit_code}`}</small>
             </div>
             {process.status === 'running' && <button type="button" disabled={stopping !== null} onClick={() => { void stop(process); }}>

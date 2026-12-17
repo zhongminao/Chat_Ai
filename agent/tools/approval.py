@@ -11,7 +11,8 @@ MODES = {"audit", "full_access"}
 
 def requires_approval(name: str, is_mcp: bool, arguments: dict) -> bool:
     return (is_mcp or name in {"write_file", "edit_file", "bash", "enable_mcp"}
-            or (name == "write_stdin" and bool(arguments.get("chars"))))
+            or (name == "write_stdin" and (bool(arguments.get("chars"))
+                                        or any(arguments.get(key) is not None for key in ("rows", "cols")))))
 
 
 class ApprovalGate:

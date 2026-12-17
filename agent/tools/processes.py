@@ -1,8 +1,7 @@
 """Session-scoped Bash processes, with bounded incremental I/O."""
+import errno
 import os
 import select
-import signal
-import subprocess
 from codecs import getincrementaldecoder
 from pathlib import Path
 from threading import Condition, Event, Lock, Thread
@@ -11,6 +10,7 @@ from uuid import uuid4
 
 from ..core.cancellation import ExecutionContext
 from .result import ToolResult
+from .terminal import DEFAULT_COLS, DEFAULT_ROWS, MAX_DIMENSION, open_process
 
 DEFAULT_YIELD_MS = 1000
 MAX_YIELD_MS = 10000
@@ -26,22 +26,14 @@ def _integer(name, value, minimum, maximum):
     return value
 
 
-def _terminate(process):
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(process.pid, sig)
-        except ProcessLookupError:
-            break
-        if sig == signal.SIGTERM:
-            try:
-                process.wait(timeout=.2)
-            except subprocess.TimeoutExpired:
-                pass
-    process.wait()
+def _size(rows, cols):
+    for name, value in (('rows', rows), ('cols', cols)):
+        if value is not None:
+            _integer(name, value, 1, MAX_DIMENSION)
 
 
 class _Process:
-    def __init__(self, cwd: Path, command: str, context: ExecutionContext | None):
+    def __init__(self, cwd: Path, command: str, context: ExecutionContext | None, tty, rows, cols):
         self.id = uuid4().hex
         self.condition = Condition()
         self.exchange = Lock()
@@ -56,24 +48,26 @@ class _Process:
         self.drained = False
         self.command = command.strip().splitlines()[0][:240] if command.strip() else ""
         self.last_used = monotonic()
-        self.p = subprocess.Popen(['/bin/bash', '--noprofile', '--norc', '-c', command], cwd=cwd,
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                  start_new_session=True)
+        self.tty = tty
+        self.terminal = open_process(cwd, command, tty, rows or DEFAULT_ROWS, cols or DEFAULT_COLS)
+        self.p = self.terminal.process
+        self.closing = False
         self.emit = context.on_process if context else None
         self.worker = Thread(target=self._run, name=f'bash-{self.p.pid}', daemon=True)
         try:
             self._report('running')
             self.worker.start()
         except BaseException:
-            _terminate(self.p)
-            self.p.stdin.close()
-            self.p.stdout.close()
+            try:
+                self.terminal.terminate()
+            finally:
+                self.terminal.close()
             raise
 
     def _report(self, status):
         if self.emit:
             self.emit({'pid': self.p.pid, 'pgid': self.p.pid, 'exitCode': self.p.returncode,
-                       'reason': status, 'sessionId': self.id})
+                       'reason': status, 'sessionId': self.id, 'tty': self.tty})
 
     def _append(self, data):
         with self.condition:
@@ -86,31 +80,45 @@ class _Process:
 
     def _run(self):
         status = 'error'
-        stdout, stdin = self.p.stdout.fileno(), self.p.stdin.fileno()
+        stdout, stdin = self.terminal.reader, self.terminal.writer
+        exit_seen = None
         try:
             os.set_blocking(stdin, False)
+            os.set_blocking(stdout, False)
             while True:
                 if self.stop.is_set():
                     status = 'cancelled'
                     break
-                if stdout is None and self.p.poll() is not None:
-                    status = 'exited'
-                    break
+                if (stdout is None or self.tty) and self.terminal.has_exited():
+                    # An inherited PTY fd can outlive the session leader. Give
+                    # buffered output a short tail window, then clean up jobs.
+                    now = monotonic()
+                    if stdout is None or (exit_seen is not None and now - exit_seen >= .05):
+                        status = 'exited'
+                        break
+                    if exit_seen is None:
+                        exit_seen = now
                 with self.condition:
                     writable = self.input and stdin is not None
                 poll = select.poll()
                 if stdout is not None:
-                    poll.register(stdout, select.POLLIN)
-                if writable:
+                    flags = select.POLLIN | (select.POLLOUT if writable and stdin == stdout else 0)
+                    poll.register(stdout, flags)
+                if writable and stdin != stdout:
                     poll.register(stdin, select.POLLOUT)
                 ready = dict(poll.poll(50))
-                if stdout in ready:
-                    data = os.read(stdout, 16384)
-                    if not data:
-                        stdout = None
-                    else:
-                        self._append(data)
-                if stdin in ready:
+                if ready.get(stdout, 0) & (select.POLLIN | select.POLLHUP | select.POLLERR):
+                    try:
+                        data = self.terminal.read(16384)
+                        if data:
+                            self._append(data)
+                        else:
+                            if stdout == stdin:
+                                stdin = None
+                            stdout = None
+                    except BlockingIOError:
+                        pass
+                if ready.get(stdin, 0) & (select.POLLOUT | select.POLLHUP | select.POLLERR):
                     with self.condition:
                         try:
                             del self.input[:os.write(stdin, self.input)]
@@ -118,14 +126,31 @@ class _Process:
                             pass
                         except BrokenPipeError:
                             stdin = None
+                        except OSError as exc:
+                            if not self.tty or exc.errno != errno.EIO:
+                                raise
+                            stdin = None
         except OSError as exc:
             self._append(f"\n[tool error] Bash I/O: {exc}\n".encode())
         finally:
+            with self.condition:
+                self.closing = True
             try:
-                _terminate(self.p)
+                self.terminal.terminate()
+                if stdout is not None:
+                    for _ in range(MAX_OUTPUT_BYTES // 16384):
+                        try:
+                            data = self.terminal.read(16384)
+                        except BlockingIOError:
+                            break
+                        if not data:
+                            break
+                        self._append(data)
+            except OSError as exc:
+                status = 'error'
+                self._append(f"\n[tool error] Bash cleanup: {exc}\n".encode())
             finally:
-                self.p.stdin.close()
-                self.p.stdout.close()
+                self.terminal.close()
                 try:
                     self._report(status)
                 finally:
@@ -134,10 +159,15 @@ class _Process:
                         self.finished = True
                         self.condition.notify_all()
 
-    def read(self, chars: bytes, wait_ms: int, context: ExecutionContext | None):
+    def read(self, chars: bytes, wait_ms: int, context: ExecutionContext | None, *, rows=None, cols=None):
         end = monotonic() + wait_ms / 1000
         with self.condition:
-            already_ended = self.finished
+            already_ended = self.closing or self.finished
+            if rows is not None or cols is not None:
+                if not self.tty:
+                    raise ValueError('only TTY sessions can be resized')
+                if not already_ended:
+                    self.terminal.resize(rows, cols)
             if not already_ended:
                 if len(self.input) + len(chars) > MAX_INPUT_BYTES:
                     raise ValueError('pending stdin is full; poll before sending more')
@@ -153,7 +183,7 @@ class _Process:
                 context.cancellation.raise_if_cancelled()
             output = self.decoder.decode(self.output, final=self.finished)
             details = {'status': self.status, 'session_id': self.id,
-                       'exit_code': self.p.returncode if self.finished else None}
+                       'exit_code': self.p.returncode if self.finished else None, 'tty': self.tty}
             if self.omitted:
                 details['omitted_output_bytes'] = self.omitted
             if chars and self.finished and (already_ended or self.input):
@@ -175,7 +205,12 @@ class ProcessSessions:
             context.cancellation.raise_if_cancelled()
         return (self.start if name == 'bash' else self.resume)(context, **arguments)
 
-    def start(self, context, command, yield_time_ms=DEFAULT_YIELD_MS, workdir=None):
+    def start(self, context, command, yield_time_ms=DEFAULT_YIELD_MS, workdir=None, *, tty=False, rows=None, cols=None):
+        if type(tty) is not bool:
+            raise ValueError('tty must be a boolean')
+        _size(rows, cols)
+        if not tty and (rows is not None or cols is not None):
+            raise ValueError('rows and cols require tty=true')
         _integer('yield_time_ms', yield_time_ms, 1, MAX_YIELD_MS)
         cwd = self.workspace if workdir is None else (self.workspace / workdir).resolve()
         if not cwd.is_relative_to(self.workspace) or not cwd.is_dir():
@@ -188,7 +223,7 @@ class ProcessSessions:
                 if context:
                     context.cancellation.raise_if_cancelled()
                 evicted = self._evict()
-                process = _Process(cwd, command, context)
+                process = _Process(cwd, command, context, tty, rows, cols)
                 process.exchange.acquire()  # Reserve the first receipt before publishing the process.
                 self.sessions[process.id] = process
             try:
@@ -227,7 +262,8 @@ class ProcessSessions:
                     process.exchange.release()
         raise ValueError('too many Bash sessions; retry or stop an existing session')
 
-    def resume(self, context, session_id, chars, yield_time_ms=DEFAULT_YIELD_MS):
+    def resume(self, context, session_id, chars, yield_time_ms=DEFAULT_YIELD_MS, *, rows=None, cols=None):
+        _size(rows, cols)
         _integer('yield_time_ms', yield_time_ms, 100, MAX_YIELD_MS)
         data = chars.encode()
         if len(data) > MAX_INPUT_BYTES:
@@ -242,14 +278,14 @@ class ProcessSessions:
                 raise ValueError('Bash session output has already been read or removed')
             if context:
                 context.cancellation.raise_if_cancelled()
-            result = process.read(data, yield_time_ms, context)
+            result = process.read(data, yield_time_ms, context, rows=rows, cols=cols)
             if result.execution['status'] != 'running':
                 process.drained = True
             return result
 
     def snapshot(self):
         with self.lock:
-            return [{"id": p.id, "title": p.command, "status": p.status,
+            return [{"id": p.id, "title": p.command, "status": p.status, "tty": p.tty,
                      "exit_code": p.p.returncode if p.finished else None}
                     for p in reversed(tuple(self.sessions.values())) if p.background]
 

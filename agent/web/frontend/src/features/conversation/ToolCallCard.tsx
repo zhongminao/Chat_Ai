@@ -83,7 +83,7 @@ export function ToolCallCard({ item, sessionId, images = [], waiting = false, di
         </div>}
       </>}
       {execution && <div className="tool-metadata">
-        <span>进程会话: {execution.session_id}</span>
+        <span>进程会话: {execution.session_id}{execution.tty ? ' · PTY' : ''}</span>
         <span>回执状态: {execution.status}</span>
         {execution.exit_code !== null && !item.process && <span>退出码: {execution.exit_code}</span>}
         {!!execution.omitted_output_bytes && <span>略去旧输出: {execution.omitted_output_bytes} 字节</span>}

@@ -20,7 +20,7 @@ export interface WatchResource {
 
 export interface BackgroundProcess {
   id: string; session_id: string; title: string; owner_title?: string | null;
-  status: 'running' | 'exited' | 'cancelled' | 'error'; exit_code: number | null;
+  status: 'running' | 'exited' | 'cancelled' | 'error'; exit_code: number | null; tty?: boolean;
 }
 
 export interface WatchResult { cursor: number; changes: WatchResource[] }
@@ -93,6 +93,7 @@ export interface ShellExecution {
   session_id: string;
   exit_code: number | null;
   omitted_output_bytes?: number;
+  tty?: boolean;
 }
 
 export interface ToolProcess {

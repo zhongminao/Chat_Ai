@@ -3,6 +3,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from .processes import DEFAULT_YIELD_MS, MAX_YIELD_MS
+from .terminal import DEFAULT_COLS, DEFAULT_ROWS, MAX_DIMENSION
+
+
+def _terminal_dimensions(action):
+    return {key: {"type": "integer", "minimum": 1, "maximum": MAX_DIMENSION,
+                  "description": f"{action} TTY size in {key}."}
+            for key in ("rows", "cols")}
 
 
 ASK_USER_SCHEMA = {"type": "function", "function": {
@@ -129,7 +136,8 @@ TOOL_SCHEMAS = [SKILL_SEARCH_SCHEMA,
         "description": (
             "Run Bash without loading profile/bashrc. If it is still running after yield_time_ms, "
             "use the returned session_id with write_stdin, including in a later turn of this conversation. "
-            "use the shell's timeout command only if the task needs a time limit. "
+            "Use tty=true only for commands that need a terminal; otherwise use pipes. "
+            "Use the shell's timeout command only if the task needs a time limit. "
             "For a required pipeline, propagate errors: "
             "`set -o pipefail; ./query.sh | tee result.txt || exit $?`. For optional probes, report each result "
             "without failing on absence: `for cmd in pdftotext mysql; do if command -v \"$cmd\" >/dev/null; "
@@ -139,17 +147,22 @@ TOOL_SCHEMAS = [SKILL_SEARCH_SCHEMA,
             "command": {"type": "string"},
             "yield_time_ms": {"type": "integer", "minimum": 1, "maximum": MAX_YIELD_MS, "default": DEFAULT_YIELD_MS,
                               "description": "Maximum wait for this call, in milliseconds."},
-            "workdir": {"type": "string", "description": "Existing directory inside this workspace."}},
+            "workdir": {"type": "string", "description": "Existing directory inside this workspace."},
+            "tty": {"type": "boolean", "default": False, "description":
+                    f"Allocate a Linux PTY (default size {DEFAULT_ROWS} rows by {DEFAULT_COLS} columns)."},
+            **_terminal_dimensions("Initial")},
             "required": ["command"]}}},
     {"type": "function", "function": {
         "name": "write_stdin",
         "description": "Continue a Bash session in this conversation. Use empty chars to wait for new output or the exit code; "
                        "send text with a newline for line-oriented commands. Use a meaningful wait, not rapid polling. "
-                       "Piped stdin only; no terminal emulation.",
+                       "In TTY mode send control characters for keys (e.g. Ctrl+C as \\u0003, Ctrl+D as \\u0004); "
+                       "rows and cols resize the TTY without sending input. Terminal output may contain escape sequences.",
         "parameters": {"type": "object", "properties": {
             "session_id": {"type": "string"}, "chars": {"type": "string"},
             "yield_time_ms": {"type": "integer", "minimum": 100, "maximum": MAX_YIELD_MS, "default": DEFAULT_YIELD_MS,
-                              "description": "Maximum wait for this call, in milliseconds."}},
+                              "description": "Maximum wait for this call, in milliseconds."},
+            **_terminal_dimensions("Updated")},
             "required": ["session_id", "chars"]}}},
 ]
 

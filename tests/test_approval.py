@@ -133,7 +133,7 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(self.gate.snapshot()['pending'], [])
 
     def test_wait_is_cancelled_and_bash_is_never_started(self):
-        with patch('agent.tools.processes.subprocess.Popen') as process:
+        with patch('agent.tools.terminal.subprocess.Popen') as process:
             thread, result, item = self.start_call('bash', {'command': 'touch must-not-exist'})
             self.context.cancellation.cancel()
             thread.join(1)
