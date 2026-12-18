@@ -1,5 +1,5 @@
 import { Fragment, memo, useEffect, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import type { ThemedToken } from 'shiki/core';
 import { highlightCode, languageLabel } from './codeHighlight';
 
@@ -40,8 +40,9 @@ function tokenStyle(token: ThemedToken): CSSProperties {
   };
 }
 
-export const CodeBlock = memo(function CodeBlock({ code, language = '' }: { code: string; language?: string }) {
-  const [highlight, setHighlight] = useState<{ code: string; language: string; tokens: ThemedToken[][] } | null>(null);
+export function CodeBlockFrame({ source, label, copyLabel = '复制代码', children }: {
+  source: string; label: string; copyLabel?: string; children: ReactNode;
+}) {
   const [copied, setCopied] = useState<'idle' | 'done' | 'failed'>('idle');
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const mounted = useRef(true);
@@ -50,6 +51,26 @@ export const CodeBlock = memo(function CodeBlock({ code, language = '' }: { code
     return () => { mounted.current = false; if (copyTimer.current) clearTimeout(copyTimer.current); };
   }, []);
 
+  async function copy() {
+    const success = await copyText(source);
+    if (!mounted.current) return;
+    setCopied(success ? 'done' : 'failed');
+    if (copyTimer.current) clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(() => setCopied('idle'), 1400);
+  }
+
+  return <div className="code-block">
+    <div className="code-block-toolbar">
+      <span className="code-block-language">{label}</span>
+      <button type="button" className="code-block-copy" onClick={() => { void copy(); }} disabled={!source}
+        aria-label={copyLabel}><span aria-live="polite">{copied === 'done' ? '已复制' : copied === 'failed' ? '复制失败' : '复制'}</span></button>
+    </div>
+    {children}
+  </div>;
+}
+
+export const CodeBlock = memo(function CodeBlock({ code, language = '' }: { code: string; language?: string }) {
+  const [highlight, setHighlight] = useState<{ code: string; language: string; tokens: ThemedToken[][] } | null>(null);
   useEffect(() => {
     let active = true;
     // Allow streaming text to settle before tokenizing it.
@@ -61,25 +82,12 @@ export const CodeBlock = memo(function CodeBlock({ code, language = '' }: { code
     return () => { active = false; clearTimeout(timer); };
   }, [code, language]);
 
-  async function copy() {
-    const success = await copyText(code);
-    if (!mounted.current) return;
-    setCopied(success ? 'done' : 'failed');
-    if (copyTimer.current) clearTimeout(copyTimer.current);
-    copyTimer.current = setTimeout(() => setCopied('idle'), 1400);
-  }
-
   const tokens = highlight?.code === code && highlight.language === language ? highlight.tokens : null;
-  return <div className="code-block">
-    <div className="code-block-toolbar">
-      <span className="code-block-language">{languageLabel(language)}</span>
-      <button type="button" className="code-block-copy" onClick={() => { void copy(); }} disabled={!code}
-        aria-label="复制代码"><span aria-live="polite">{copied === 'done' ? '已复制' : copied === 'failed' ? '复制失败' : '复制'}</span></button>
-    </div>
+  return <CodeBlockFrame source={code} label={languageLabel(language)}>
     <pre className="code-block-body" tabIndex={0} aria-label={`${languageLabel(language)} 代码`}><code>
       {tokens ? tokens.map((line, index) => <Fragment key={index}>
         {index > 0 ? '\n' : null}{line.map((token, column) => <span key={column} style={tokenStyle(token)}>{token.content}</span>)}
       </Fragment>) : code}
     </code></pre>
-  </div>;
+  </CodeBlockFrame>;
 });

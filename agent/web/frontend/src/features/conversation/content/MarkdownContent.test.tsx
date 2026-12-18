@@ -37,3 +37,23 @@ describe('workspace links', () => {
     expect(renderToStaticMarkup(<MarkdownContent content="[file](./test.txt)" />)).not.toContain('href=');
   });
 });
+
+describe('LaTeX blocks', () => {
+  it.each(['$$\nE=mc^2\n$$', '```math\nE=mc^2\n```'])('sends %s to the display math renderer', content => {
+    const html = renderToStaticMarkup(<MarkdownContent content={content} />);
+    expect(html).toContain('class="math-source-block"');
+    expect(html).not.toContain('尚未闭合');
+  });
+
+  it.each(['正文里的 $E=mc^2$', '```latex\nE=mc^2\n```'])('leaves %s as text or ordinary code', content => {
+    const html = renderToStaticMarkup(<MarkdownContent content={content} />);
+    expect(html).toContain('E=mc^2');
+    expect(html).not.toContain('class="math-source-block"');
+  });
+
+  it('shows the source while a formula streamed to the client is not yet closed', () => {
+    const html = renderToStaticMarkup(<MarkdownContent content={'$$\nE=mc^2'} />);
+    expect(html).toContain('尚未闭合');
+    expect(html).toContain('E=mc^2');
+  });
+});

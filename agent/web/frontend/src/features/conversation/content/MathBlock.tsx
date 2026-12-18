@@ -1,5 +1,5 @@
 import { memo, useEffect, useState } from 'react';
-import { CodeBlock } from './CodeBlock';
+import { CodeBlock, CodeBlockFrame } from './CodeBlock';
 import 'katex/dist/katex.min.css';
 
 async function importKatex() {
@@ -44,13 +44,9 @@ export const MathBlock = memo(function MathBlock({ source, raw, closed }: {
       <CodeBlock code={raw || source} language="latex" />
     </div>;
   }
-  return <div className="math-block">
+  return <CodeBlockFrame source={source} label="LaTeX" copyLabel="复制 LaTeX 源码">
     {/* Only KaTeX-generated markup is inserted; raw message HTML is never used. */}
     <div className="math-formula" tabIndex={0} role="region" aria-label="数学公式"
       dangerouslySetInnerHTML={{ __html: current.html }} />
-    <details className="math-source-details">
-      <summary>LaTeX 源码</summary>
-      <CodeBlock code={source} language="latex" />
-    </details>
-  </div>;
+  </CodeBlockFrame>;
 });
