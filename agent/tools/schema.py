@@ -2,7 +2,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from .processes import DEFAULT_YIELD_MS, MAX_YIELD_MS
+from .processes import DEFAULT_YIELD_TIME, MAX_EMPTY_YIELD_TIME, MAX_YIELD_TIME
 from .terminal import DEFAULT_COLS, DEFAULT_ROWS, MAX_DIMENSION
 
 
@@ -134,8 +134,10 @@ TOOL_SCHEMAS = [SKILL_SEARCH_SCHEMA,
     {"type": "function", "function": {
         "name": "bash",
         "description": (
-            "Run Bash without loading profile/bashrc. If it is still running after yield_time_ms, "
-            "use the returned session_id with write_stdin, including in a later turn of this conversation. "
+            "Run Bash without loading profile/bashrc. For non-interactive commands whose exit result you need, "
+            "set wait_for_exit=true to wait within this call instead of polling with write_stdin. "
+            "Otherwise, if it is still running after yield_time, use the returned session_id with write_stdin, "
+            "including in a later turn of this conversation. "
             "Use tty=true only for commands that need a terminal; otherwise use pipes. "
             "Use the shell's timeout command only if the task needs a time limit. "
             "For a required pipeline, propagate errors: "
@@ -145,8 +147,11 @@ TOOL_SCHEMAS = [SKILL_SEARCH_SCHEMA,
         ),
         "parameters": {"type": "object", "properties": {
             "command": {"type": "string"},
-            "yield_time_ms": {"type": "integer", "minimum": 1, "maximum": MAX_YIELD_MS, "default": DEFAULT_YIELD_MS,
-                              "description": "Maximum wait for this call, in milliseconds."},
+            "wait_for_exit": {"type": "boolean", "default": False,
+                              "description": "Wait until the command exits, ignoring yield_time as a wait budget. "
+                                             "Do not use for commands that need input or should stay running."},
+            "yield_time": {"type": "number", "minimum": 0.001, "maximum": MAX_YIELD_TIME, "default": DEFAULT_YIELD_TIME,
+                              "description": "Maximum wait for this call, in seconds; does not limit process runtime."},
             "workdir": {"type": "string", "description": "Existing directory inside this workspace."},
             "tty": {"type": "boolean", "default": False, "description":
                     f"Allocate a Linux PTY (default size {DEFAULT_ROWS} rows by {DEFAULT_COLS} columns)."},
@@ -160,8 +165,9 @@ TOOL_SCHEMAS = [SKILL_SEARCH_SCHEMA,
                        "rows and cols resize the TTY without sending input. Terminal output may contain escape sequences.",
         "parameters": {"type": "object", "properties": {
             "session_id": {"type": "string"}, "chars": {"type": "string"},
-            "yield_time_ms": {"type": "integer", "minimum": 100, "maximum": MAX_YIELD_MS, "default": DEFAULT_YIELD_MS,
-                              "description": "Maximum wait for this call, in milliseconds."},
+            "yield_time": {"type": "number", "minimum": 0.1, "maximum": MAX_EMPTY_YIELD_TIME, "default": DEFAULT_YIELD_TIME,
+                           "description": f"Wait in seconds, capped at {MAX_YIELD_TIME} with input or "
+                                          f"{MAX_EMPTY_YIELD_TIME} with empty chars; does not limit process runtime."},
             **_terminal_dimensions("Updated")},
             "required": ["session_id", "chars"]}}},
 ]

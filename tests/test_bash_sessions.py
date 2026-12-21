@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import tempfile
 import threading
 import unittest
@@ -6,7 +7,7 @@ from pathlib import Path
 
 from agent.core.cancellation import CancellationToken, ExecutionContext, RunCancelled
 from agent.tools.executor import execute
-from agent.tools.processes import DEFAULT_YIELD_MS, MAX_OUTPUT_BYTES, ProcessSessions
+from agent.tools.processes import DEFAULT_YIELD_TIME, MAX_OUTPUT_BYTES, ProcessSessions, _Process
 from agent.tools.schema import TOOL_SCHEMAS
 
 
@@ -27,7 +28,14 @@ class BashSessionTests(unittest.TestCase):
         tools = {s['function']['name']: s['function']['parameters'] for s in TOOL_SCHEMAS}
         self.assertEqual(tools['write_stdin']['required'], ['session_id', 'chars'])
         self.assertNotIn('timeout', tools['bash']['properties'])
-        self.assertEqual(tools['bash']['properties']['yield_time_ms']['default'], DEFAULT_YIELD_MS)
+        wait = tools['bash']['properties']['wait_for_exit']
+        self.assertEqual(wait['type'], 'boolean')
+        self.assertIs(wait['default'], False)
+        for name, maximum in (('bash', 30), ('write_stdin', 300)):
+            schema = tools[name]['properties']['yield_time']
+            self.assertEqual(schema['type'], 'number')
+            self.assertEqual(schema['default'], DEFAULT_YIELD_TIME)
+            self.assertEqual(schema['maximum'], maximum)
         result = self.call('bash', command="items=(one two); echo \"${items[1]}\"; exit 7")
         self.assertEqual(result.text, 'two\n')
         self.assertEqual(result.execution['status'], 'exited')
@@ -36,14 +44,14 @@ class BashSessionTests(unittest.TestCase):
         self.assertEqual(self.events[1]['sessionId'], result.execution['session_id'])
 
     def test_resume_returns_only_new_output_and_isolates_conversations(self):
-        first = self.call('bash', command='echo ready; read -r name; echo "hello $name"', yield_time_ms=200)
+        first = self.call('bash', command='echo "$BASHPID"; read -r name; echo "hello $name"', yield_time=0.2)
         self.assertEqual(first.execution['status'], 'running')
-        self.assertEqual(first.text, 'ready\n')
         session = first.execution['session_id']
+        self.assertEqual(self.processes.snapshot()[0]['pid'], int(first.text.strip()))
         another = ProcessSessions(self.root)
         with self.assertRaisesRegex(ValueError, 'unknown Bash session'):
             another.resume(None, session, '')
-        empty = self.call('write_stdin', session_id=session, chars='', yield_time_ms=100)
+        empty = self.call('write_stdin', session_id=session, chars='', yield_time=0.1)
         self.assertEqual(empty.text, '')
         self.assertEqual(empty.execution['status'], 'running')
         last = self.call('write_stdin', session_id=session, chars='Alice\n')
@@ -54,7 +62,7 @@ class BashSessionTests(unittest.TestCase):
     def test_completed_unpolled_session_keeps_output_without_splitting_utf8(self):
         ended = threading.Event()
         self.context = ExecutionContext(CancellationToken(), lambda e: ended.set() if e['reason'] == 'exited' else None)
-        first = self.call('bash', command=r"printf 'ready\n\344'; while [[ ! -f go ]]; do sleep .02; done; printf '\275\240'; exit 4", yield_time_ms=200)
+        first = self.call('bash', command=r"printf 'ready\n\344'; while [[ ! -f go ]]; do sleep .02; done; printf '\275\240'; exit 4", yield_time=0.2)
         self.assertEqual(first.text, 'ready\n')
         session = first.execution['session_id']
         (self.root / 'go').touch()
@@ -66,7 +74,7 @@ class BashSessionTests(unittest.TestCase):
     def test_stop_waiting_keeps_detached_process_and_explicit_stop_reaps_it(self):
         token = CancellationToken()
         self.context = ExecutionContext(token, self.events.append, token)
-        result = self.call('bash', command='sleep 60 & wait', yield_time_ms=100)
+        result = self.call('bash', command='sleep 60 & wait', yield_time=0.1)
         session = result.execution['session_id']
         token.cancel()
         with self.assertRaises(RunCancelled):
@@ -82,27 +90,72 @@ class BashSessionTests(unittest.TestCase):
 
     def test_pruning_prefers_an_exited_session_over_older_live_process(self):
         with patch('agent.tools.processes.MAX_SESSIONS', 3), patch('agent.tools.processes.PROTECTED_SESSIONS', 1):
-            oldest = self.call('bash', command='read -r value', yield_time_ms=50).execution['session_id']
-            middle = self.call('bash', command='read -r value', yield_time_ms=50).execution['session_id']
+            oldest = self.call('bash', command='read -r value', yield_time=0.05).execution['session_id']
+            middle = self.call('bash', command='read -r value', yield_time=0.05).execution['session_id']
             self.call('write_stdin', session_id=middle, chars='exit\n')
-            self.call('bash', command='read -r value', yield_time_ms=50)
-            self.call('bash', command='read -r value', yield_time_ms=50)
+            self.call('bash', command='read -r value', yield_time=0.05)
+            self.call('bash', command='read -r value', yield_time=0.05)
         ids = {process['id'] for process in self.processes.snapshot()}
         self.assertIn(oldest, ids)
         self.assertNotIn(middle, ids)
         self.assertEqual(len(ids), 3)
 
+    def test_wait_for_exit_returns_output_and_exit_code_without_resuming(self):
+        result = self.call('bash', command='echo start; sleep .15; echo end; exit 7',
+                           yield_time=0.01, wait_for_exit=True)
+        self.assertEqual(result.text, 'start\nend\n')
+        self.assertEqual(result.execution['status'], 'exited')
+        self.assertEqual(result.execution['exit_code'], 7)
+        self.assertEqual([event['reason'] for event in self.events], ['running', 'exited'])
+        self.assertFalse(self.processes.sessions)
+
+    def test_wait_for_exit_can_be_cancelled_and_reaps_process(self):
+        started = threading.Event()
+
+        def report(event):
+            self.events.append(event)
+            if event['reason'] == 'running':
+                started.set()
+
+        self.context = ExecutionContext(CancellationToken(), report)
+        with ThreadPoolExecutor(1) as pool:
+            task = pool.submit(self.call, 'bash', command='sleep 10', wait_for_exit=True, yield_time=0.01)
+            try:
+                self.assertTrue(started.wait(3))
+            finally:
+                self.context.cancellation.cancel()
+            with self.assertRaises(RunCancelled):
+                task.result(3)
+        self.assertEqual([event['reason'] for event in self.events], ['running', 'cancelled'])
+        self.assertFalse(self.processes.sessions)
+
     def test_wait_budget_does_not_stop_command(self):
-        first = self.call('bash', command='read -r input; printf "%s" "$input"', yield_time_ms=50)
+        first = self.call('bash', command='read -r input; printf "%s" "$input"', yield_time=0.05)
         self.assertEqual(first.execution['status'], 'running')
         session = first.execution['session_id']
         for _ in range(2):
-            result = self.call('write_stdin', session_id=session, chars='', yield_time_ms=100)
+            result = self.call('write_stdin', session_id=session, chars='', yield_time=0.1)
             self.assertEqual(result.execution['status'], 'running')
             self.assertIsNone(result.execution['exit_code'])
         result = self.call('write_stdin', session_id=session, chars='continued\n')
         self.assertEqual(result.text, 'continued')
         self.assertEqual(result.execution['exit_code'], 0)
+
+    def test_wait_is_capped_at_30_seconds_with_input_and_300_without(self):
+        read = _Process.read
+
+        def read_without_long_wait(process, chars, seconds, context, **size):
+            return read(process, chars, min(seconds, 1), context, **size)
+
+        with patch.object(_Process, 'read', autospec=True, side_effect=read_without_long_wait) as read_result:
+            first = self.call('bash', command='read -r value; echo "$value"', yield_time=500)
+            session = first.execution['session_id']
+            empty = self.call('write_stdin', session_id=session, chars='', yield_time=500)
+            self.assertEqual(empty.execution['status'], 'running')
+            last = self.call('write_stdin', session_id=session, chars='done\n', yield_time=300)
+            self.assertEqual([call.args[2] for call in read_result.call_args_list], [30, 300, 30])
+        self.assertEqual(last.text, 'done\n')
+        self.assertEqual(last.execution['exit_code'], 0)
 
     def test_large_incremental_output_reports_omitted_prefix(self):
         result = self.call('bash', command=f"printf 'head%0*dTAIL' {MAX_OUTPUT_BYTES * 3} 0")
@@ -112,13 +165,16 @@ class BashSessionTests(unittest.TestCase):
         self.assertEqual(result.execution['omitted_output_bytes'], MAX_OUTPUT_BYTES * 2 + 8)
 
     def test_workdir_and_wait_budget_are_validated_before_launch(self):
-        for args in ({'workdir': '..'}, {'yield_time_ms': True}, {'yield_time_ms': 0}, {'timeout': 1}):
+        invalid = ({'workdir': '..'}, {'timeout': 1}, {'wait_for_exit': 'true'}, *(
+            {'yield_time': value} for value in (True, 0, '1', float('inf'), float('nan'))
+        ))
+        for args in invalid:
             self.assertTrue(self.call('bash', command='touch marker', **args).startswith('[tool error]'))
         self.assertEqual(self.events, [])
         self.assertFalse((self.root / 'marker').exists())
 
     def test_close_cancels_unfinished_process_group(self):
-        result = self.call('bash', command='sleep 60 & wait', yield_time_ms=100)
+        result = self.call('bash', command='sleep 60 & wait', yield_time=0.1)
         self.assertEqual(result.execution['status'], 'running')
         self.processes.close()
         self.assertEqual(self.events[-1]['reason'], 'cancelled')

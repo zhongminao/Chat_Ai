@@ -101,12 +101,12 @@ class ApprovalTests(unittest.TestCase):
 
     def test_bash_approved_session_poll_and_input_have_distinct_permissions(self):
         thread, result, item = self.start_call('bash', {
-            'command': 'echo ready; read -r value; echo "received: $value"', 'yield_time_ms': 200,
+            'command': 'echo ready; read -r value; echo "received: $value"', 'yield_time': 0.2,
         })
         self.gate.resolve(item['id'], True)
         thread.join(3)
         session = result[0].execution['session_id']
-        args = {'session_id': session, 'chars': '', 'yield_time_ms': 100}
+        args = {'session_id': session, 'chars': '', 'yield_time': 0.1}
         polled = self.router.call('write_stdin', args, self.context, run_id='run')
         self.assertEqual(polled.execution['status'], 'running')
 
@@ -115,7 +115,7 @@ class ApprovalTests(unittest.TestCase):
         thread.join(3)
         self.assertIn('[tool denied]', result[0])
 
-        thread, result, item = self.start_call('write_stdin', {**args, 'chars': 'approved\n', 'yield_time_ms': 1000})
+        thread, result, item = self.start_call('write_stdin', {**args, 'chars': 'approved\n', 'yield_time': 1})
         self.gate.resolve(item['id'], True)
         thread.join(3)
         self.assertEqual(result[0].text, 'received: approved\n')

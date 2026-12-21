@@ -8,6 +8,7 @@ from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from httpx import RemoteProtocolError
 from openai import InternalServerError
 
 from agent.core.cancellation import CancellationToken, ExecutionContext, RunCancelled
@@ -26,12 +27,22 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        raw = self.rfile.read(int(self.headers['Content-Length']))
+        body = json.loads(raw)
         mode, release, ready = self.server.mode, self.server.release, self.server.ready
         self.server.entered.set()
         if mode == 'headers':
             release.wait(5)
         try:
+            if mode in {'responses', 'responses_disconnect'}:
+                self.server.responses_requests.append((self.path, raw))
+                if self.server.responses_errors:
+                    status = self.server.responses_errors.pop(0)
+                    self.send_response(status)
+                    self.send_header('Content-Length', '0')
+                    self.send_header('retry-after-ms', '1')
+                    self.end_headers()
+                    return
             if mode == 'error':
                 self.send_response(500)
                 self.send_header('Content-Length', '0')
@@ -53,7 +64,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
             self.send_header('Connection', 'close')
+            if mode == 'responses_disconnect':
+                self.send_header('Content-Length', '4096')
             self.end_headers()
+            if mode == 'responses_disconnect':
+                self.wfile.write(b'data: {"type":"response.output_text.delta","delta":"partial"}\n\n')
+                self.wfile.flush()
+                return
             if mode == 'responses':
                 self.server.received = (self.path, body)
                 for event in [{'type': 'response.output_text.delta', 'delta': 'OK'},
@@ -86,6 +103,8 @@ class ModelHttpClientTests(unittest.TestCase):
         self.server.daemon_threads = True
         self.server.mode = 'headers'
         self.server.efforts = {}
+        self.server.responses_errors = []
+        self.server.responses_requests = []
         self.server.entered = threading.Event()
         self.server.ready = threading.Event()
         self.server.release = threading.Event()
@@ -168,6 +187,44 @@ class ModelHttpClientTests(unittest.TestCase):
             self.assertEqual(events[1]['type'], 'response.completed')
         finally:
             request.close()
+
+    def test_responses_retries_502_with_identical_request_body(self):
+        self.server.mode = 'responses'
+        self.server.release.set()
+        self.server.responses_errors = [502, 502]
+        client = ModelHttpClient(api_key='test', base_url=self.url)
+        self.addCleanup(client.close)
+        options = {'model': 'test', 'stream': True, 'input': '重试测试'}
+
+        events = list(client.stream_responses(options))
+
+        self.assertEqual([event['type'] for event in events],
+                         ['response.output_text.delta', 'response.completed'])
+        self.assertEqual(len(self.server.responses_requests), 3)
+        self.assertEqual(self.server.responses_requests, [self.server.responses_requests[0]] * 3)
+        self.assertEqual(json.loads(self.server.responses_requests[0][1]), options)
+
+    def test_responses_retries_are_bounded_and_dont_retry_http_400(self):
+        self.server.mode = 'responses'
+        client = ModelHttpClient(api_key='test', base_url=self.url)
+        self.addCleanup(client.close)
+        for status, attempts in ((502, 3), (400, 1)):
+            with self.subTest(status=status):
+                self.server.responses_requests.clear()
+                self.server.responses_errors = [status] * attempts
+                with self.assertRaisesRegex(RuntimeError, f'HTTP {status}'):
+                    list(client.stream_responses({'model': 'test', 'stream': True}))
+                self.assertEqual(len(self.server.responses_requests), attempts)
+
+    def test_responses_does_not_replay_after_stream_starts(self):
+        self.server.mode = 'responses_disconnect'
+        client = ModelHttpClient(api_key='test', base_url=self.url)
+        self.addCleanup(client.close)
+        events = client.stream_responses({'model': 'test', 'stream': True})
+        self.assertEqual(next(events)['delta'], 'partial')
+        with self.assertRaises(RemoteProtocolError):
+            next(events)
+        self.assertEqual(len(self.server.responses_requests), 1)
 
     def test_responses_waiting_for_headers_can_be_cancelled(self):
         token = CancellationToken()

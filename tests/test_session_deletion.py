@@ -110,7 +110,7 @@ class SessionDeletionTests(unittest.TestCase):
         main = self.create()
         child = self.create(main)
         other = self.create()
-        launches = [(rt, rt.processes.start(None, 'read -r value', yield_time_ms=50).execution['session_id'])
+        launches = [(rt, rt.processes.start(None, 'read -r value', yield_time=0.05).execution['session_id'])
                     for rt in (main, child, other)]
         main_id, child_id, other_id = [identifier for _, identifier in launches]
         for rt in (main, child, other):
@@ -122,6 +122,7 @@ class SessionDeletionTests(unittest.TestCase):
             items = client.get(path + '/processes').json()['processes']
             self.assertEqual({(p['id'], p['session_id'], p['status']) for p in items},
                              {(main_id, main.session.id, 'running'), (child_id, child.session.id, 'running')})
+            self.assertTrue(all(type(p['pid']) is int and p['pid'] > 0 for p in items))
             self.assertEqual(client.post(path + f'/processes/{child_id}/stop').json(), {'stopped': False})
             self.assertEqual(client.post(child_path + f'/processes/{child_id}/stop').json(), {'stopped': True})
             self.assertEqual(child.processes.snapshot()[0]['status'], 'cancelled')

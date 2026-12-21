@@ -39,9 +39,8 @@ class ModelHttpClient:
             raise ValueError("Responses 请求超过 64 MiB，请缩短或压缩视频，或减少其他附件。")
         # The typed SDK may not know a proxy's inline `input_video` extension.
         # Send exactly the measured JSON and parse the SDK's raw SSE dictionaries.
-        client = self.client.with_options(max_retries=0)
         try:
-            yield from self._stream(lambda: client.post(
+            yield from self._stream(lambda: self.client.post(
                 "/responses", cast_to=dict[str, Any], content=body, stream=True, stream_cls=AsyncStream[dict[str, Any]],
                 options={"headers": {"Content-Type": "application/json", "Accept": "text/event-stream"}},
             ), context)

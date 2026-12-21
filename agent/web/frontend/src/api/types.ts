@@ -19,7 +19,7 @@ export interface WatchResource {
 }
 
 export interface BackgroundProcess {
-  id: string; session_id: string; title: string; owner_title?: string | null;
+  id: string; session_id: string; title: string; owner_title?: string | null; pid?: number;
   status: 'running' | 'exited' | 'cancelled' | 'error'; exit_code: number | null; tty?: boolean;
 }
 

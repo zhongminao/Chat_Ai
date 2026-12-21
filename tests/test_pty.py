@@ -21,7 +21,7 @@ class PtyTests(unittest.TestCase):
         self.addCleanup(self.sessions.close)
 
     def start(self, command, **kwargs):
-        return self.sessions.start(None, command, tty=True, yield_time_ms=300, **kwargs)
+        return self.sessions.start(None, command, tty=True, yield_time=0.3, **kwargs)
 
     def test_controlling_terminal_with_window_size_input_and_final_output(self):
         command = ('test -t 0 && test -t 1 && test -t 2 && stty -F /dev/tty -echo && '
@@ -33,7 +33,7 @@ class PtyTests(unittest.TestCase):
         self.assertIn('term=xterm-256color\r\n32 109\r\n', first.text)
         identifier = first.execution['session_id']
         self.assertTrue(self.sessions.snapshot()[0]['tty'])
-        changed = self.sessions.resume(None, identifier, '', rows=50, yield_time_ms=100)
+        changed = self.sessions.resume(None, identifier, '', rows=50, yield_time=0.1)
         self.assertEqual(changed.execution['status'], 'running')
         last = self.sessions.resume(None, identifier, '中文\n', cols=120)
         self.assertEqual(last.text, '50 120\r\nreceived:中文')
@@ -47,7 +47,7 @@ class PtyTests(unittest.TestCase):
         first = self.start(command)
         self.assertIn('ready', first.text)
         identifier = first.execution['session_id']
-        interrupted = self.sessions.resume(None, identifier, '\x03', yield_time_ms=500)
+        interrupted = self.sessions.resume(None, identifier, '\x03', yield_time=0.5)
         self.assertIn('interrupted', interrupted.text)
         self.assertIn('foreground=42', interrupted.text)
         self.assertEqual(interrupted.execution['status'], 'running')
@@ -63,7 +63,7 @@ class PtyTests(unittest.TestCase):
         first = self.start(f'exec {shlex.quote(sys.executable)} -c {shlex.quote(code)}')
         self.assertIn('ready', first.text)
         identifier = first.execution['session_id']
-        resized = self.sessions.resume(None, identifier, '', cols=115, yield_time_ms=300)
+        resized = self.sessions.resume(None, identifier, '', cols=115, yield_time=0.3)
         self.assertIn('WINCH', resized.text)
         result = self.sessions.resume(None, identifier, '\x04')
         self.assertEqual(result.text, 'eof=True')
@@ -97,7 +97,7 @@ class PtyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.sessions.start(None, 'touch bad', **args)
         self.assertFalse((self.root / 'bad').exists())
-        first = self.sessions.start(None, 'read -r value', yield_time_ms=50)
+        first = self.sessions.start(None, 'read -r value', yield_time=0.05)
         self.assertFalse(first.execution['tty'])
         with self.assertRaisesRegex(ValueError, 'only TTY'):
             self.sessions.resume(None, first.execution['session_id'], '', rows=30)

@@ -290,7 +290,7 @@ class AgentStateTests(unittest.TestCase):
 
         def stream(client, model, messages, schemas, **kwargs):
             if messages[-1]["role"] == "user":
-                args = {"command": "echo started; timeout --foreground .2s sleep 30", "yield_time_ms": 2000}
+                args = {"command": "echo started; timeout --foreground .2s sleep 30", "yield_time": 2}
                 yield ModelChunk(tool_deltas=(ToolCallDelta(id="timeout", name="bash", arguments=json.dumps(args)),))
             else:
                 self.assertEqual(messages[-1]["role"], "tool")
@@ -319,7 +319,7 @@ class AgentStateTests(unittest.TestCase):
         def stream(client, model, messages, schemas, **kwargs):
             if messages[-1]["role"] == "user":
                 name, args = "bash", {"command": 'echo ready; read -r value; printf "%s" "$value"',
-                                      "yield_time_ms": 200}
+                                      "yield_time": 0.2}
             else:
                 receipt = json.loads(messages[-1]["content"])
                 receipts.append(receipt)
@@ -348,7 +348,7 @@ class AgentStateTests(unittest.TestCase):
             nonlocal session_id
             if messages[-1]["role"] == "user":
                 if session_id is None:
-                    name, args = "bash", {"command": 'read -r value; echo "$value"', "yield_time_ms": 100}
+                    name, args = "bash", {"command": 'read -r value; echo "$value"', "yield_time": 0.1}
                 else:
                     name, args = "write_stdin", {"session_id": session_id, "chars": "resumed\n"}
                 yield ModelChunk(tool_deltas=(ToolCallDelta(id=name, name=name, arguments=json.dumps(args)),))

@@ -1,5 +1,6 @@
 """Session-scoped Bash processes, with bounded incremental I/O."""
 import errno
+import math
 import os
 import select
 from codecs import getincrementaldecoder
@@ -12,8 +13,9 @@ from ..core.cancellation import ExecutionContext
 from .result import ToolResult
 from .terminal import DEFAULT_COLS, DEFAULT_ROWS, MAX_DIMENSION, open_process
 
-DEFAULT_YIELD_MS = 1000
-MAX_YIELD_MS = 10000
+DEFAULT_YIELD_TIME = 1
+MAX_YIELD_TIME = 30
+MAX_EMPTY_YIELD_TIME = 300
 MAX_INPUT_BYTES = 8192
 MAX_OUTPUT_BYTES = 65536
 MAX_SESSIONS = 64
@@ -24,6 +26,12 @@ def _integer(name, value, minimum, maximum):
     if type(value) is not int or not minimum <= value <= maximum:
         raise ValueError(f"{name} must be an integer between {minimum} and {maximum}")
     return value
+
+
+def _bounded_yield_time(value, minimum, maximum):
+    if type(value) not in (int, float) or value < minimum or (type(value) is float and not math.isfinite(value)):
+        raise ValueError(f"yield_time must be a finite number of at least {minimum} seconds")
+    return min(value, maximum)
 
 
 def _size(rows, cols):
@@ -159,8 +167,8 @@ class _Process:
                         self.finished = True
                         self.condition.notify_all()
 
-    def read(self, chars: bytes, wait_ms: int, context: ExecutionContext | None, *, rows=None, cols=None):
-        end = monotonic() + wait_ms / 1000
+    def read(self, chars: bytes, wait_seconds: float | None, context: ExecutionContext | None, *, rows=None, cols=None):
+        end = None if wait_seconds is None else monotonic() + wait_seconds
         with self.condition:
             already_ended = self.closing or self.finished
             if rows is not None or cols is not None:
@@ -175,7 +183,7 @@ class _Process:
             while not self.finished:
                 if context:
                     context.cancellation.raise_if_cancelled()
-                remaining = end - monotonic()
+                remaining = .05 if end is None else end - monotonic()
                 if remaining <= 0:
                     break
                 self.condition.wait(min(.05, remaining))
@@ -205,13 +213,16 @@ class ProcessSessions:
             context.cancellation.raise_if_cancelled()
         return (self.start if name == 'bash' else self.resume)(context, **arguments)
 
-    def start(self, context, command, yield_time_ms=DEFAULT_YIELD_MS, workdir=None, *, tty=False, rows=None, cols=None):
+    def start(self, context, command, yield_time=DEFAULT_YIELD_TIME, workdir=None, *,
+              wait_for_exit=False, tty=False, rows=None, cols=None):
+        if type(wait_for_exit) is not bool:
+            raise ValueError('wait_for_exit must be a boolean')
         if type(tty) is not bool:
             raise ValueError('tty must be a boolean')
         _size(rows, cols)
         if not tty and (rows is not None or cols is not None):
             raise ValueError('rows and cols require tty=true')
-        _integer('yield_time_ms', yield_time_ms, 1, MAX_YIELD_MS)
+        yield_time = _bounded_yield_time(yield_time, 0.001, MAX_YIELD_TIME)
         cwd = self.workspace if workdir is None else (self.workspace / workdir).resolve()
         if not cwd.is_relative_to(self.workspace) or not cwd.is_dir():
             raise ValueError('workdir must be an existing directory inside the workspace')
@@ -227,7 +238,7 @@ class ProcessSessions:
                 process.exchange.acquire()  # Reserve the first receipt before publishing the process.
                 self.sessions[process.id] = process
             try:
-                result = process.read(b'', yield_time_ms, context)
+                result = process.read(b'', None if wait_for_exit else yield_time, context)
                 with self.lock:
                     if result.execution['status'] == 'running':
                         process.background = True
@@ -262,9 +273,9 @@ class ProcessSessions:
                     process.exchange.release()
         raise ValueError('too many Bash sessions; retry or stop an existing session')
 
-    def resume(self, context, session_id, chars, yield_time_ms=DEFAULT_YIELD_MS, *, rows=None, cols=None):
+    def resume(self, context, session_id, chars, yield_time=DEFAULT_YIELD_TIME, *, rows=None, cols=None):
         _size(rows, cols)
-        _integer('yield_time_ms', yield_time_ms, 100, MAX_YIELD_MS)
+        yield_time = _bounded_yield_time(yield_time, 0.1, MAX_YIELD_TIME if chars else MAX_EMPTY_YIELD_TIME)
         data = chars.encode()
         if len(data) > MAX_INPUT_BYTES:
             raise ValueError(f'chars exceeds {MAX_INPUT_BYTES} UTF-8 bytes')
@@ -278,14 +289,14 @@ class ProcessSessions:
                 raise ValueError('Bash session output has already been read or removed')
             if context:
                 context.cancellation.raise_if_cancelled()
-            result = process.read(data, yield_time_ms, context, rows=rows, cols=cols)
+            result = process.read(data, yield_time, context, rows=rows, cols=cols)
             if result.execution['status'] != 'running':
                 process.drained = True
             return result
 
     def snapshot(self):
         with self.lock:
-            return [{"id": p.id, "title": p.command, "status": p.status, "tty": p.tty,
+            return [{"id": p.id, "pid": p.p.pid, "title": p.command, "status": p.status, "tty": p.tty,
                      "exit_code": p.p.returncode if p.finished else None}
                     for p in reversed(tuple(self.sessions.values())) if p.background]
 

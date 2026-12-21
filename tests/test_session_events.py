@@ -206,7 +206,7 @@ class SessionEventsTests(unittest.IsolatedAsyncioTestCase):
                     ToolCallDelta(index=0, id='fast', name='read_file', arguments=json.dumps({'path': str(fixture)})),
                     ToolCallDelta(index=1, id='bash', name='bash', arguments=json.dumps({
                         'command': f"while [ ! -f resume-tool ]; do sleep .01; done; printf '%s' '{marker}'",
-                        'yield_time_ms': 5000,
+                        'yield_time': 5,
                     })),
                 ))
             else:

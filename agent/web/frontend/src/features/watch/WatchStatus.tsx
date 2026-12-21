@@ -1,22 +1,27 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { BackgroundProcess } from '../../api/types';
 import { useWatch } from './useWatch';
-
-const statusLabels: Record<string, string> = {
-  running: '运行中', completed: '已完成', failed: '失败', exited: '已退出', cancelled: '已停止', error: '执行异常',
-};
 
 export function WatchStatus({ sessionId, onChange, processes = [], onStop, onSelect }: {
   sessionId: string | null; onChange: () => void; processes?: BackgroundProcess[];
   onStop?: (process: BackgroundProcess) => Promise<void>; onSelect?: (id: string) => void;
 }) {
   const watch = useWatch(sessionId, onChange);
+  const menu = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const closeOutside = (event: PointerEvent) => {
+      const details = menu.current;
+      if (details?.open && !event.composedPath().includes(details)) details.open = false;
+    };
+    document.addEventListener('pointerdown', closeOutside, true);
+    return () => document.removeEventListener('pointerdown', closeOutside, true);
+  }, []);
   const [stopping, setStopping] = useState<string | null>(null);
   const [error, setError] = useState(false);
-  const agents = watch.resources.filter(item => item.kind === 'agent');
-  if (!sessionId || (!agents.length && !processes.length && !watch.error)) return null;
-  const running = [...agents, ...processes].filter(item => item.status === 'running').length;
-  const finished = agents.length + processes.length - running;
+  const activeAgents = watch.resources.filter(item => item.kind === 'agent' && item.status === 'running');
+  const activeProcesses = processes.filter(process => process.status === 'running');
+  const running = activeAgents.length + activeProcesses.length;
+  if (!sessionId || (!running && !watch.error)) return null;
   async function stop(process: BackgroundProcess) {
     if (!onStop || stopping) return;
     setStopping(process.id); setError(false);
@@ -25,26 +30,29 @@ export function WatchStatus({ sessionId, onChange, processes = [], onStop, onSel
     finally { setStopping(null); }
   }
   return <div className="watch-panel" aria-label="后台任务状态">
-    <details className="watch-menu">
-      <summary>后台任务：<span className="watch-counts">{running} 个运行中 · {finished} 个已结束</span></summary>
+    <details ref={menu} className="watch-menu">
+      <summary>后台任务：<span className="watch-counts">{running} 个运行中</span></summary>
       <div className="watch-list">
         {watch.error && <div>后台状态重连中 <button type="button" onClick={watch.retry}>重试</button></div>}
         {error && <div role="alert">停止进程失败，请重试。</div>}
-        {agents.length > 0 && <section aria-label="子助手"><strong>子助手</strong>
-          <ul>{agents.map(agent => <li key={agent.id}>
+        {activeAgents.length > 0 && <section aria-label="子助手"><strong>子助手</strong>
+          <ul>{activeAgents.map(agent => <li key={agent.id}>
             <button type="button" onClick={() => { if (agent.session_id) onSelect?.(agent.session_id); }}>
               {agent.title || '子助手'}</button>
-            <span>{statusLabels[agent.status ?? ''] ?? agent.status}</span>
+            <span>运行中</span>
           </li>)}</ul></section>}
-        {processes.length > 0 && <section aria-label="后台进程"><strong>后台进程</strong>
-          <ul>{processes.map(process => <li key={process.id}>
+        {activeProcesses.length > 0 && <section aria-label="后台进程"><strong>后台进程</strong>
+          <ul>{activeProcesses.map(process => <li key={process.id}>
             <div className="watch-process"><code title={process.title}>{process.title || 'Bash'}</code>
-              <small>{process.session_id === sessionId ? '主助手' : (process.owner_title || '子助手')}{process.tty ? ' · PTY' : ''} · {statusLabels[process.status]}
-                {process.exit_code !== null && ` · 退出码 ${process.exit_code}`}</small>
+              <small>
+                {process.session_id === sessionId ? '主助手' : (process.owner_title || '子助手')}
+                {process.pid !== undefined && ` · PID ${process.pid}`}
+                {process.tty && ' · PTY'}
+              </small>
             </div>
-            {process.status === 'running' && <button type="button" disabled={stopping !== null} onClick={() => { void stop(process); }}>
+            <button type="button" disabled={stopping !== null} onClick={() => { void stop(process); }}>
               {stopping === process.id ? '停止中' : '停止进程'}
-            </button>}
+            </button>
           </li>)}</ul></section>}
       </div>
     </details>
