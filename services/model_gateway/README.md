@@ -22,6 +22,8 @@ The example listens at `127.0.0.1:18101`. Use these API base paths:
 Each split GPT route uses its own key for both discovery and generation, with no fallback.
 A route configured with `protocol: chat` or `protocol: responses` rejects the other
 protocol with `404`. The implicit-protocol `/gpt/v1` route remains available for legacy clients.
+The upstream HTTP connection pool reuses connections idle for up to 120 seconds.
+This is an idle reuse limit, not a timeout for active streams.
 The gateway supplies upstream credentials from the environment; it does not forward
 client credentials or authenticate local callers. Do not expose it beyond loopback.
 A provider with `enabled: false` returns `503`. A request also returns `503`

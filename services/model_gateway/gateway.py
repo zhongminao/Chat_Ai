@@ -16,7 +16,7 @@ HOP_HEADERS = {b"connection", b"keep-alive", b"proxy-authenticate",
 GENERATION_ENDPOINTS = {"chat": "chat/completions", "responses": "responses"}
 MAX_BODY_BYTES = 64 * 1024 * 1024
 MAX_CONNECTIONS = 10
-KEEPALIVE_EXPIRY = 24 * 60 * 60
+KEEPALIVE_EXPIRY = 120
 REPRESENTATION_HEADERS = {b"content-length", b"content-encoding", b"content-md5",
                           b"content-digest", b"repr-digest", b"digest", b"etag"}
 MODEL_METADATA_FIELDS = ("reasoning_efforts", "default_reasoning_effort", "dedicated_route")

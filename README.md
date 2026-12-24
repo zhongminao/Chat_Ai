@@ -257,7 +257,7 @@ npm run build
 python -m agent.workflows.skill_search.index
 ```
 
-数据库是当前 `storage_dir` 下的 `skill_index.sqlite3`。可单独复制数据库。部署端读取原文和执行脚本时需有相同的 `skills/` 相对目录树。修改 Markdown 后重跑构建命令，脚本会复用内容和嵌入版本相同的向量，并在完成后原子替换数据库。嵌入与重排端点可在 `skill_search.embed_url` 和 `skill_search.rerank_url` 配置，默认分别使用 `127.0.0.1:8778/embed` 和 `127.0.0.1:8779/rerank`。systemd 用户服务样例在 `services/bge_embedding/`，模型使用部署机本地权重。
+数据库是当前 `storage_dir` 下的 `skill_index.sqlite3`。可单独复制数据库。部署端读取原文和执行脚本时需有相同的 `skills/` 相对目录树。修改 Markdown 后重跑构建命令，脚本会复用内容和嵌入版本相同的向量，并在完成后原子替换数据库。嵌入与重排端点可在 `skill_search.embed_url` 和 `skill_search.rerank_url` 配置，默认分别使用 `127.0.0.1:8778/embed` 和 `127.0.0.1:8779/rerank`。CPU/GPU 服务、就绪检查和索引更新见 [BGE-M3 服务说明](services/bge_embedding/README.md)。
 
 工具权限由会话的 `approval.mode`、工具自身校验以及操作系统账户权限共同决定，不由检索结果改变。主、子 Agent 共用会话审批模式：
 

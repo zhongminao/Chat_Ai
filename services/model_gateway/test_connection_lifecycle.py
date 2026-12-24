@@ -1,6 +1,7 @@
 """Exercise real TCP connections, including disconnects during pool cleanup."""
 import asyncio
 import os
+import time
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -208,14 +209,19 @@ class ConnectionLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assert_released()
         await self.assert_normal_request()
 
-    async def test_idle_connection_expires_after_one_day(self):
-        await self.assert_normal_request()
-        # Move the connection's expiry clock forward rather than sleeping a day.
+    async def test_idle_connection_expires_after_120_seconds(self):
+        now = time.monotonic()
+        # Advance only the HTTP/1.1 expiry clock, not the asyncio event loop.
         with patch('httpcore._async.http11.time') as clock:
-            clock.monotonic.return_value = 10**15
+            clock.monotonic.return_value = now
             await self.assert_normal_request()
-        self.assertEqual(self.accepted, 2)
-        self.assertEqual(self.client._transport._pool._keepalive_expiry, 86400)
+            clock.monotonic.return_value = now + 119
+            await self.assert_normal_request()
+            self.assertEqual(self.accepted, 1)
+            clock.monotonic.return_value = now + 119 + 121
+            await self.assert_normal_request()
+            self.assertEqual(self.accepted, 2)
+        self.assertEqual(self.client._transport._pool._keepalive_expiry, 120)
 
 
 if __name__ == '__main__':
