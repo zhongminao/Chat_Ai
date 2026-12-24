@@ -1,0 +1,4 @@
+# Add to the main application's requirements for the opt-in OIDC entry point.
+httpx==0.28.1
+OAuthlib==3.3.1
+PyJWT[crypto]==2.13.0

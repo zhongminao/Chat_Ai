@@ -44,6 +44,7 @@ def build_agent(runtime) -> AgentRuntime:
     registry = runtime.registry
     config = registry.config
     workspace = runtime.session.workspace
+    isolated = runtime.sandbox is not None
     main = runtime.state["role"] == "main"
     # Configured services load by default; previously enabled ad-hoc URLs are
     # recovered from durable events when this session is reconstructed.
@@ -51,19 +52,21 @@ def build_agent(runtime) -> AgentRuntime:
     for event in runtime.session.events.read():
         if event["type"] == "mcp.enabled" and event.get("url") and event["alias"] not in config.mcp:
             servers[event["alias"]] = event["url"]
-    tools = ToolRouter(workspace, McpClient(servers), processes=runtime.processes,
+    tools = ToolRouter(workspace, None if isolated else McpClient(servers), processes=runtime.processes,
+                       sandbox=runtime.sandbox,
                        read_file_config=config.read_file,
                        storage_dir=config.storage_dir, skill_search_config=config.skill_search,
                        web_search_config=config.mcp.get("web", {}).get("search", {}),
-                       delegate=partial(registry.delegate, runtime.session.id) if main else None,
+                       delegate=partial(registry.delegate, runtime.session.id) if main and not isolated else None,
                        watch=partial(registry.monitor(runtime.session.id).watch,
                                      wake_if=runtime.steering.has_pending),
                        approval=partial(runtime.approvals.request, session_id=runtime.session.id,
                                         workspace=str(workspace)),
-                       registry=registry, session_id=runtime.session.id,
+                       registry=None if isolated else registry, session_id=runtime.session.id,
                        ask_user=runtime.questions.request)
     return AgentRuntime(state=runtime.state, catalog=registry.catalog.fork(),
-                        spill=config.spill,
+                        spill={**config.spill, "enabled": False} if isolated else config.spill,
+                        tool_workspace=runtime.tool_workspace,
                         workspace=workspace, log=runtime.session.events, images=runtime.session.images, max_rounds=config.max_rounds,
                         output=lambda text: None, tools=tools, system_template=role_prompt(config, runtime.state["role"]),
                         control=runtime.control, on_submit=runtime.submitted, context_config=config.context,

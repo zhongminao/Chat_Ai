@@ -44,6 +44,7 @@ class UploadApiBase(unittest.TestCase):
         self.store_patch.start()
         self.runtime_patch.start()
         app = FastAPI()
+        app.state.accounts = None  # Explicit single-user test harness.
         app.include_router(file_router(self.store))
         app.post('/api/sessions/{session_id}/messages')(web.send)
         app.post('/api/sessions/{session_id}/guidance')(web.guide)

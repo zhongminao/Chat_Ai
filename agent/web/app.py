@@ -5,8 +5,8 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, model_validator
 
@@ -19,7 +19,8 @@ from ..agentsessionstate.commands import SwitchModel
 from .images import image_router
 from .files import file_router
 from .workspace_files import workspace_file_router
-from .events import MuxStreamingResponse, mux_session_events, session_events
+from .enterprise import Account, guard_session, stream_authorizer, router as account_router
+from .events import EventStreamingResponse, mux_session_events, session_events
 from .history import history_page
 from .shutdown import shutdown_signals
 
@@ -84,9 +85,10 @@ async def lifespan(app: FastAPI):
     # A fresh token per lifespan also supports repeated embedded/TestClient runs.
     app.state.stopping = threading.Event()
     catalog = getattr(registry, "catalog", None)
+    enterprise = getattr(app.state.accounts, "settings", None)
     # Finish initial discovery before accepting new sessions, so fallback selection
     # never mistakes an uninitialized directory for an offline default provider.
-    if catalog:
+    if catalog and (enterprise is None or enterprise.model_discovery):
         await asyncio.to_thread(refresh_catalog, catalog, timeout=MODEL_REFRESH_TIMEOUT)
     with shutdown_signals(app.state.stopping):
         try:
@@ -96,11 +98,16 @@ async def lifespan(app: FastAPI):
                 await asyncio.to_thread(close_processes)
 
 
-app = FastAPI(title="chat_ai", lifespan=lifespan)
-frontend_dist = Path(__file__).parent / "frontend" / "dist"
-app.mount("/assets", StaticFiles(directory=frontend_dist / "assets", check_dir=False), name="assets")
 registry = SessionRegistry()
 session_store = registry.store
+enterprise = registry.config.enterprise
+app = FastAPI(title="chat_ai", lifespan=lifespan, openapi_url=None if enterprise else "/openapi.json")
+app.state.accounts = registry.accounts if enterprise else None
+app.state.revoke_account = registry.revoke_account if enterprise else None
+app.state.session_store = session_store
+frontend_dist = Path(__file__).parent / "frontend" / "dist"
+app.mount("/assets", StaticFiles(directory=frontend_dist / "assets", check_dir=False), name="assets")
+api = APIRouter(dependencies=[Depends(guard_session)])
 
 
 @app.exception_handler(GuidanceConflict)
@@ -122,9 +129,10 @@ def runtime(session_id: str) -> SessionRuntime:
     return registry.get(session_id)
 
 
-app.include_router(image_router(session_store))
-app.include_router(file_router(session_store))
-app.include_router(workspace_file_router(session_store))
+api.include_router(image_router(session_store))
+api.include_router(file_router(session_store))
+api.include_router(workspace_file_router(session_store))
+api.include_router(account_router)
 
 
 @app.get("/")
@@ -135,26 +143,27 @@ def index():
     return FileResponse(index_path, headers={"Cache-Control": "no-cache"})
 
 
-@app.post("/api/sessions")
-def create():
-    return {"id": registry.create().session.id}
+@api.post("/api/sessions")
+def create(account: Account = None):
+    metadata = {"owner_id": account["id"]} if account else {}
+    return {"id": registry.create(**metadata).session.id}
 
 
-@app.delete("/api/sessions/{session_id}")
+@api.delete("/api/sessions/{session_id}")
 def delete_session(session_id: str):
     registry.delete(session_id)
     return {"deleted": True}
 
 
-@app.patch("/api/sessions/{session_id}")
+@api.patch("/api/sessions/{session_id}")
 def update_session(session_id: str, request: UpdateSessionRequest):
     changes = session_store.update(session_id, **request.model_dump(exclude_unset=True))
     return {"id": session_id, **changes}
 
 
-@app.get("/api/sessions")
-def sessions():
-    result = session_store.list_summaries()
+@api.get("/api/sessions")
+def sessions(account: Account = None):
+    result = session_store.list_summaries(account["id"]) if account else session_store.list_summaries()
     for item in result:
         rt = registry.items.get(item["id"])
         item["busy"] = bool(rt and rt.busy)
@@ -163,7 +172,7 @@ def sessions():
     return {"sessions": result}
 
 
-@app.get("/api/sessions/{session_id}/watch")
+@api.get("/api/sessions/{session_id}/watch")
 async def watch(session_id: str, cursor: int | None = None, timeout: float = Query(0, ge=0, le=30)):
     def poll():
         # Lookup can wait for database/registry locks too; keep all of it off
@@ -174,22 +183,22 @@ async def watch(session_id: str, cursor: int | None = None, timeout: float = Que
     return await asyncio.to_thread(poll)
 
 
-@app.get("/api/sessions/{session_id}/processes")
+@api.get("/api/sessions/{session_id}/processes")
 def background_processes(session_id: str):
     return {"processes": registry.background_processes(session_id)}
 
 
-@app.post("/api/sessions/{session_id}/processes/{process_id}/stop")
+@api.post("/api/sessions/{session_id}/processes/{process_id}/stop")
 def stop_process(session_id: str, process_id: str):
     return {"stopped": registry.stop_process(session_id, process_id)}
 
 
-@app.get("/api/sessions/{session_id}/questions")
+@api.get("/api/sessions/{session_id}/questions")
 def pending_questions(session_id: str):
     return runtime(session_id).questions.snapshot()
 
 
-@app.post("/api/sessions/{session_id}/questions/{question_id}/answer")
+@api.post("/api/sessions/{session_id}/questions/{question_id}/answer")
 def answer_question(session_id: str, question_id: str, request: QuestionAnswerRequest):
     # Child sessions are read-only for general input, not for explicit answers.
     try:
@@ -200,12 +209,12 @@ def answer_question(session_id: str, question_id: str, request: QuestionAnswerRe
         raise HTTPException(409, str(exc)) from exc
 
 
-@app.get("/api/sessions/{session_id}/approvals")
+@api.get("/api/sessions/{session_id}/approvals")
 def approvals(session_id: str):
     return runtime(session_id).approvals.snapshot()
 
 
-@app.post("/api/sessions/{session_id}/approvals/{approval_id}")
+@api.post("/api/sessions/{session_id}/approvals/{approval_id}")
 def decide_approval(session_id: str, approval_id: str, request: ApprovalDecisionRequest):
     gate = runtime(session_id).approvals
     try:
@@ -215,8 +224,10 @@ def decide_approval(session_id: str, approval_id: str, request: ApprovalDecision
     return gate.snapshot()
 
 
-@app.post("/api/sessions/{session_id}/access")
-def access_mode(session_id: str, request: AccessModeRequest):
+@api.post("/api/sessions/{session_id}/access")
+def access_mode(session_id: str, request: AccessModeRequest, account: Account = None):
+    if account and not registry.execution_enabled:
+        raise HTTPException(503, 'Isolated execution is not available in this pilot')
     gate = runtime(session_id).approvals
     try:
         gate.set_mode(request.mode)
@@ -225,10 +236,12 @@ def access_mode(session_id: str, request: AccessModeRequest):
     return gate.snapshot()
 
 
-@app.get("/api/models")
-def models():
+@api.get("/api/models")
+def models(account: Account = None):
     catalog = registry.catalog
-    refresh_catalog(catalog, timeout=MODEL_REFRESH_TIMEOUT)
+    # Enterprise discovery is opt-in at startup; requests only read that snapshot.
+    if not account:
+        refresh_catalog(catalog, timeout=MODEL_REFRESH_TIMEOUT)
     return {"defaultModel": catalog.new_session_default().as_dict(), "models": [
         {"provider": provider, "displayName": data.get("display_name", provider),
          "models": [{"id": item["id"], "name": item.get("name", item["id"]),
@@ -244,7 +257,7 @@ def models():
     ]}
 
 
-@app.post("/api/sessions/{session_id}/model")
+@api.post("/api/sessions/{session_id}/model")
 def switch_model(session_id: str, request: SwitchModelRequest):
     rt = runtime(session_id)
     with rt.lock:
@@ -257,39 +270,49 @@ def switch_model(session_id: str, request: SwitchModelRequest):
     return {"model": model}
 
 
-@app.post("/api/sessions/{session_id}/messages")
-def send(session_id: str, message: SendMessageRequest):
+@api.post("/api/sessions/{session_id}/messages")
+def send(session_id: str, message: SendMessageRequest, account: Account = None):
     """Accept one normal send per UUID. An ACK may include its real started_seq.
 
     An ACK with interrupted=true denotes an earlier accepted attempt lost before
     turn.started; retrying that UUID never executes it again. A busy rejection
     for a new UUID does not consume that UUID or steer the running turn.
     """
-    return runtime(session_id).enqueue_web(str(message.client_message_id), message.content, message.images, message.files)
+    if account and not registry.execution_enabled:
+        raise HTTPException(503, 'Isolated execution is not available in this pilot')
+    if account and (message.images or message.files):
+        raise HTTPException(400, 'Enterprise sandbox does not import attachments in this pilot')
+    try:
+        return runtime(session_id).enqueue_web(str(message.client_message_id), message.content, message.images, message.files,
+                                               **({'account': account} if account else {}))
+    except PermissionError as exc:
+        raise HTTPException(403, 'Account access denied') from exc
 
 
-@app.post('/api/sessions/{session_id}/guidance')
-def guide(session_id: str, message: GuidanceRequest):
+@api.post('/api/sessions/{session_id}/guidance')
+def guide(session_id: str, message: GuidanceRequest, account: Account = None):
+    if account and (message.images or message.files):
+        raise HTTPException(400, 'Enterprise sandbox does not import attachments in this pilot')
     return runtime(session_id).guide_web(message.message_id, message.run_id,
                                          message.content, message.images, message.files)
 
 
-@app.delete('/api/sessions/{session_id}/guidance/{message_id:path}')
+@api.delete('/api/sessions/{session_id}/guidance/{message_id:path}')
 def withdraw_guidance(session_id: str, message_id: str):
     return runtime(session_id).withdraw_guidance(message_id)
 
 
-@app.post('/api/sessions/{session_id}/guidance/{message_id:path}/urgent')
+@api.post('/api/sessions/{session_id}/guidance/{message_id:path}/urgent')
 def urge_guidance(session_id: str, message_id: str):
     return runtime(session_id).urge_guidance(message_id)
 
 
-@app.post("/api/sessions/{session_id}/control/stop")
+@api.post("/api/sessions/{session_id}/control/stop")
 def stop(session_id: str):
     return {"stopped": runtime(session_id).stop()}
 
 
-@app.get("/api/sessions/{session_id}/history")
+@api.get("/api/sessions/{session_id}/history")
 def history(session_id: str, before: int | None = Query(None, ge=1),
             through: int | None = Query(None, ge=0)):
     directory_for(session_id)
@@ -298,8 +321,8 @@ def history(session_id: str, before: int | None = Query(None, ge=1),
     return history_page(session_store.open(session_id).events, before=before, through=through)
 
 
-@app.get("/api/sessions/{session_id}/events")
-async def events(session_id: str, request: Request, after: int = Query(0, ge=0)):
+@api.get("/api/sessions/{session_id}/events")
+async def events(session_id: str, request: Request, after: int = Query(0, ge=0), account: Account = None):
     rt = await asyncio.to_thread(runtime, session_id)
     try:
         cursor = int(request.headers.get('last-event-id', after))
@@ -307,14 +330,16 @@ async def events(session_id: str, request: Request, after: int = Query(0, ge=0))
             raise ValueError
     except ValueError:
         raise HTTPException(400, 'Last-Event-ID must be a non-negative integer') from None
-    return StreamingResponse(
-        session_events(rt, request, cursor, stopping=getattr(app.state, "stopping", None)), media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    return EventStreamingResponse(
+        session_events(rt, request, cursor, stopping=getattr(app.state, 'stopping', None),
+                       allowed=stream_authorizer(request, account)),
+        media_type='text/event-stream',
+        headers={'Cache-Control': 'no-store' if account else 'no-cache', 'X-Accel-Buffering': 'no'},
     )
 
 
-@app.get("/api/session-stream")
-async def session_stream(cursor: list[str] = Query(...)):
+@api.get("/api/session-stream")
+async def session_stream(request: Request, cursor: list[str] = Query(...), account: Account = None):
     cursors: dict[str, int] = {}
     try:
         for value in cursor:
@@ -325,7 +350,18 @@ async def session_stream(cursor: list[str] = Query(...)):
             cursors[session_id] = int(sequence)
     except ValueError:
         raise HTTPException(400, 'Expected one cursor=<session-id>:<nonnegative integer> per session') from None
-    return MuxStreamingResponse(
-        mux_session_events(runtime, cursors, stopping=getattr(app.state, 'stopping', None)),
-        media_type='text/event-stream', headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'},
+    def lookup(session_id: str):
+        # Authorize each multiplex target before creating a runtime or subscription.
+        if account and not session_store.owns(session_id, account['id']):
+            raise FileNotFoundError(session_id)
+        return runtime(session_id)
+
+    return EventStreamingResponse(
+        mux_session_events(lookup, cursors, stopping=getattr(app.state, 'stopping', None),
+                           allowed=stream_authorizer(request, account)),
+        media_type='text/event-stream',
+        headers={'Cache-Control': 'no-store' if account else 'no-cache', 'X-Accel-Buffering': 'no'},
     )
+
+
+app.include_router(api)

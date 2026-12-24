@@ -8,7 +8,7 @@ import { errorMessage } from './useConversation';
 
 /** One tab-local draft; a failed first send reuses its already-created session. */
 export function useNewConversation(onSent: (id: string) => void,
-  sendTo: (id: string, text: string, images: string[], files: string[]) => boolean, defaultModel: Model | null = null, groups: ModelGroup[] = []) {
+  sendTo: (id: string, text: string, images: string[], files: string[]) => boolean, defaultModel: Model | null = null, groups: ModelGroup[] = [], sandbox = false) {
   const session = useRef<string | null>(null);
   const pending = useRef(false);
   const [sending, setSending] = useState(false);
@@ -29,7 +29,7 @@ export function useNewConversation(onSent: (id: string) => void,
       await api.accessMode(id, accessMode);
       const attachments = await uploadNewConversationAttachments(id, imageIds, fileIds);
       sendTo(id, text, attachments.images, attachments.files);
-      clearTextDraftIfUnchanged(null, text);
+      if (!sandbox) clearTextDraftIfUnchanged(null, text);
       removeNewConversationImages(imageIds);
       removeNewConversationFiles(fileIds);
       session.current = null;

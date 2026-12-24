@@ -14,8 +14,8 @@ import type { DisclosureState } from './toolPresentation';
 
 const NEAR_BOTTOM_PX = 72;
 
-export function MessageList({ footer, items, busy, loading, assistantId, sessionId, images, waitingCallIds = [], hasMore = false, loadingMore = false, historyError = null, onLoadMore, revision = 0, canAnswer = true, outbox = [], onRetry }: {
-  footer?: ReactNode; canAnswer?: boolean; outbox?: OutboxEntry[]; onRetry?: (id: string) => void;
+export function MessageList({ footer, items, busy, loading, assistantId, sessionId, images, waitingCallIds = [], hasMore = false, loadingMore = false, historyError = null, onLoadMore, revision = 0, historyOnly = false, canAnswer = true, outbox = [], onRetry }: {
+  footer?: ReactNode; historyOnly?: boolean; canAnswer?: boolean; outbox?: OutboxEntry[]; onRetry?: (id: string) => void;
   items: Item[]; busy: boolean; loading: boolean; assistantId: string | null;
   sessionId: string | null; images: ImageAsset[];
   waitingCallIds?: string[]; hasMore?: boolean; loadingMore?: boolean; historyError?: string | null;
@@ -153,7 +153,8 @@ export function MessageList({ footer, items, busy, loading, assistantId, session
           </div>}
           {loading && !hasItems ? <div className="empty-state"><span className="loading-dot" />加载会话…</div>
             : !hasItems ? <div className="empty-state"><div className="welcome-mark"><Icon name="chat" size={26} /></div>
-              <h1>开始一段对话</h1><p>发送消息，与 agent 一起处理任务。</p></div>
+              <h1>{historyOnly ? '暂无会话消息' : '开始一段对话'}</h1>
+              <p>{historyOnly ? '可从会话列表打开已有会话。' : '发送消息，与 agent 一起处理任务。'}</p></div>
             : <div className="message-list">{items.map((item, index) => <Fragment key={item.id}>
               {index === progressIndex && progress}
               {item.kind === 'report'

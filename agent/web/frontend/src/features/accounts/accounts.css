@@ -1,0 +1,33 @@
+.account-gate { min-height: 100dvh; display: grid; place-items: center; padding: 16px; background: var(--sidebar); }
+.account-gate-card { width: min(100%, 440px); padding: clamp(16px, 5vw, 32px); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.account-gate-card h1, .account-dialog h2, .account-dialog h3 { margin: 0; font-size: 1.15rem; }
+.account-button { display: inline-flex; align-items: center; justify-content: center; padding: 6px 10px; min-height: 34px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: #333a46; font-size: 13px; text-decoration: none; }
+.account-button:hover:not(:disabled) { background: #edf2fb; }
+.account-button.primary { border-color: #315ea7; background: #315ea7; color: white; }
+.account-button.primary:hover:not(:disabled) { background: #284f90; }
+.account-button:focus-visible, .account-dialog :is(a, input, select):focus-visible { outline: 2px solid #557cd6; outline-offset: 2px; }
+.account-identity { padding: 10px 4px 0; margin-top: 8px; border-top: 1px solid var(--border); min-width: 0; }
+.account-identity > strong { display: block; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.account-role { color: #595f69; font-size: 13px; }
+.account-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.account-dialog { width: min(540px, calc(100% - 24px)); max-height: calc(100dvh - 24px); padding: clamp(12px, 4vw, 24px);
+  border: 1px solid var(--border); border-radius: var(--radius); color: inherit; background: var(--surface); overflow-wrap: anywhere; }
+.account-dialog::backdrop { background: #18213370; }
+.account-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.account-dialog h3 { margin-top: 18px; font-size: 1rem; }
+.account-error, .account-notice { margin: 8px 0; font-size: 14px; }
+.account-error { color: #983f36; }
+.account-error a { color: inherit; }
+.account-notice:empty { margin: 0; }
+.account-form fieldset { display: grid; gap: 10px; min-width: 0; margin: 12px 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.account-form legend { font-weight: 600; padding: 0 4px; }
+.account-form label { display: grid; gap: 5px; font-size: 14px; }
+.account-form p { margin: 0; font-size: 13px; color: #595f69; }
+.account-form :is(input, select) { width: 100%; min-height: 36px; padding: 4px 8px; border: 1px solid #babfc9; border-radius: 6px; font: inherit; }
+.account-form button { justify-self: start; }
+.account-list { padding: 0; list-style: none; }
+.account-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--border); }
+.account-list li > div { min-width: 0; }
+.account-list button { flex: none; }
+.account-preview { padding: 12px 48px 16px; margin: 0; color: #595f69; font-size: 13px; text-align: center; }

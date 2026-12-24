@@ -24,9 +24,15 @@ class WebShutdownTests(unittest.TestCase):
             root = Path(directory)
             # All writable paths are temporary; no real storage or API calls.
             (root / 'prompt.md').write_text('Test prompt', encoding='utf-8')
+            (root / 'providers.yaml').write_text(yaml.safe_dump({
+                'default_provider': 'gpt', 'providers': {'gpt': {
+                    'base_url': 'http://127.0.0.1:1/v1',
+                    'default_model': 'test-model', 'api_key_default': 'test-only',
+                }},
+            }), encoding='utf-8')
             config = {
                 'storage_dir': str(root / 'storage'),
-                'providers_file': str(ROOT / 'agent/model/providers/providers.yaml'),
+                'providers_file': 'providers.yaml',
                 'system_prompt_file': 'prompt.md', 'child_system_prompt_file': 'prompt.md',
                 'spill': {'enabled': False}, 'mcp': {},
             }

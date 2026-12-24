@@ -1,0 +1,251 @@
+"""Single-worker, same-origin OIDC ingress for the existing enterprise ASGI app."""
+
+import asyncio
+from dataclasses import dataclass, field
+from hmac import compare_digest
+import os
+import re
+from secrets import token_urlsafe
+from time import monotonic, time
+from urllib.parse import urlsplit
+
+import anyio
+import httpx
+import jwt
+from oauthlib.oauth2 import OAuth2Error, WebApplicationClient
+from starlette.requests import Request
+from starlette.responses import PlainTextResponse, RedirectResponse
+
+from .provider import CALLBACK, InvalidOIDC, Metadata, Provider
+
+
+START = '/oauth2/start'
+SIGN_OUT = '/oauth2/sign_out'
+FLOW_COOKIE = '__Host-chat-ai-oidc-flow'
+SESSION_COOKIE = '__Host-chat-ai-oidc-session'
+FLOW_SECONDS = 300
+SESSION_SECONDS = 3600
+FLOW_LIMIT = 1024
+SESSION_LIMIT = 4096
+UPSTREAM_HEADERS = {b'x-chat-ai-proxy-secret', b'x-chat-ai-oidc-subject', b'cookie', b'authorization'}
+CONTROL_HEADERS = {'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'}
+OPAQUE = re.compile(r'[A-Za-z0-9_-]{43}\Z')
+
+
+@dataclass
+class Flow:
+    deadline: float
+    state: str = field(repr=False)
+    nonce: str = field(repr=False)
+    verifier: str = field(repr=False)
+    metadata: Metadata
+    claimed: bool = False
+
+
+@dataclass(frozen=True)
+class Session:
+    subject: str
+    deadline: float
+
+
+def cookie(request, name):
+    # Inspect all Cookie fields, not Request.cookies' last-wins dictionary.
+    values = [v.strip() for header in request.headers.getlist('cookie') for part in header.split(';')
+              for k, _, v in [part.strip().partition('=')] if k.strip() == name]
+    return values[0] if len(values) == 1 and OPAQUE.fullmatch(values[0]) else ''
+
+
+def set_cookie(response, name, value='', expiry=0):
+    response.set_cookie(name, value, max_age=expiry, secure=True, httponly=True, samesite='lax', path='/')
+
+
+def prune(store, now):
+    for key in [key for key, value in store.items() if value.deadline <= now]:
+        del store[key]
+
+
+def new_http_client():
+    # Never put any tenant credentials in redirects or follow provider redirects.
+    return httpx.AsyncClient(follow_redirects=False, trust_env=False, timeout=httpx.Timeout(10),
+                             headers={'Accept': 'application/json'})
+
+
+class OIDCIngress:
+    def __init__(self, app, settings, provider, *, client_factory=None):
+        if settings is None or (settings.issuer, settings.origin) != (provider.issuer, provider.origin):
+            raise ValueError('Enterprise account config and OIDC issuer/origin must match')
+        self.app = app
+        self.provider = provider
+        self.secret = settings.proxy_secret.encode('ascii')
+        self.host = urlsplit(settings.origin).netloc.lower()
+        self.client_factory = client_factory or new_http_client
+        self.flows: dict[str, Flow] = {}
+        self.sessions: dict[str, Session] = {}
+        self._discovery = None
+        self._discovery_until = 0
+        self._discovery_lock = asyncio.Lock()
+
+    async def discover(self, client):
+        async with self._discovery_lock:
+            if monotonic() >= self._discovery_until:
+                self._discovery = await self.provider.discover(client)
+                self._discovery_until = monotonic() + 300
+            return self._discovery
+
+    async def start(self, request):
+        with anyio.fail_after(15):
+            async with self.client_factory() as client:
+                metadata = await self.discover(client)
+        now = monotonic()
+        prune(self.flows, now)
+        self.flows.pop(cookie(request, FLOW_COOKIE), None)
+        if len(self.flows) >= FLOW_LIMIT:
+            return PlainTextResponse('Too many sign-in attempts; try again later', 503, headers=CONTROL_HEADERS)
+        key = token_urlsafe(32)
+        flow = Flow(now + FLOW_SECONDS, token_urlsafe(32), token_urlsafe(32), token_urlsafe(48), metadata)
+        url = self.provider.authorize_url(metadata, flow.state, flow.nonce, flow.verifier)
+        self.flows[key] = flow
+        response = RedirectResponse(url, 303, headers=CONTROL_HEADERS)
+        set_cookie(response, FLOW_COOKIE, key, FLOW_SECONDS)
+        return response
+
+    async def callback(self, request):
+        flow_key = cookie(request, FLOW_COOKIE)
+        flow = self.flows.get(flow_key)
+        if flow is None or flow.claimed or flow.deadline <= monotonic():
+            response = PlainTextResponse('Sign-in failed; return to / and try again', 401, headers=CONTROL_HEADERS)
+            set_cookie(response, FLOW_COOKIE)
+            return response
+        flow.claimed = True  # One use, claimed before the first await.
+        try:
+            query = request.query_params
+            for field_name in ('state', 'code', 'error', 'iss'):
+                if len(query.getlist(field_name)) > 1:
+                    raise InvalidOIDC('Duplicate authorization response parameter')
+            state = query.get('state', '')
+            if not OPAQUE.fullmatch(state) or not compare_digest(state, flow.state):
+                raise InvalidOIDC('Authorization state mismatch')
+            uri = self.provider.callback + '?' + str(query)
+            code = WebApplicationClient(self.provider.client_id).parse_request_uri_response(uri, state=flow.state)['code']
+            callback_issuer = query.get('iss')
+            if (callback_issuer is not None or flow.metadata.require_callback_issuer) and callback_issuer != self.provider.issuer:
+                raise InvalidOIDC('Authorization response issuer mismatch')
+            with anyio.fail_after(15):
+                async with self.client_factory() as client:
+                    subject, expiry = await self.provider.exchange(client, flow.metadata, code, flow.verifier, flow.nonce)
+            lifetime = min(int(expiry - time()), SESSION_SECONDS)
+            now = monotonic()
+            if lifetime <= 0 or flow.deadline <= now or self.flows.get(flow_key) is not flow:
+                raise InvalidOIDC('Expired or cancelled sign-in transaction')
+            prune(self.sessions, now)
+            self.sessions.pop(cookie(request, SESSION_COOKIE), None)
+            if len(self.sessions) >= SESSION_LIMIT:
+                response = PlainTextResponse('Too many signed-in sessions; try again later', 503, headers=CONTROL_HEADERS)
+            else:
+                session_key = token_urlsafe(32)
+                self.sessions[session_key] = Session(subject, now + lifetime)
+                response = RedirectResponse('/', 303, headers=CONTROL_HEADERS)
+                set_cookie(response, SESSION_COOKIE, session_key, lifetime)
+        except (httpx.HTTPError, httpx.InvalidURL, jwt.PyJWTError, OAuth2Error, TimeoutError, ValueError, TypeError, OverflowError):
+            # Never expose provider errors: they may contain token claims or credentials.
+            response = PlainTextResponse('Sign-in failed; return to / and try again', 401, headers=CONTROL_HEADERS)
+        finally:
+            self.flows.pop(flow_key, None)
+        set_cookie(response, FLOW_COOKIE)
+        return response
+
+    def sign_out(self, request):
+        self.flows.pop(cookie(request, FLOW_COOKIE), None)
+        self.sessions.pop(cookie(request, SESSION_COOKIE), None)
+        response = RedirectResponse('/', 303, headers={**CONTROL_HEADERS, 'Clear-Site-Data': '"storage"'})
+        set_cookie(response, FLOW_COOKIE)
+        set_cookie(response, SESSION_COOKIE)
+        return response
+
+    def local_navigation(self, request):
+        # The existing UI uses GET links. Block cross-origin start/logout from modern browsers.
+        fetch_site, origins = (request.headers.getlist(h) for h in ('sec-fetch-site', 'origin'))
+        return (not fetch_site or fetch_site in (['same-origin'], ['none'])) and (not origins or origins == [self.provider.origin])
+
+    def live_session(self, key):
+        session = self.sessions.get(key)
+        if session is not None and session.deadline <= monotonic():
+            del self.sessions[key]
+            return None
+        return session
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] == 'lifespan':
+            await self.app(scope, receive, send)
+            return
+        if scope['type'] == 'websocket':
+            await send({'type': 'websocket.close', 'code': 1008})
+            return
+        request = Request(scope)
+        hosts = request.headers.getlist('host')
+        if scope['scheme'] != 'https' or len(hosts) != 1 or hosts[0].lower() != self.host:
+            await PlainTextResponse('Invalid HTTPS origin', 400, headers=CONTROL_HEADERS)(scope, receive, send)
+            return
+        path = scope['path']
+        if path in (START, CALLBACK, SIGN_OUT):
+            if request.method != 'GET':
+                response = PlainTextResponse('Method not allowed', 405, headers={**CONTROL_HEADERS, 'Allow': 'GET'})
+            elif path != CALLBACK and not self.local_navigation(request):
+                response = PlainTextResponse('Cross-origin authentication navigation denied', 403, headers=CONTROL_HEADERS)
+            elif path == SIGN_OUT:
+                response = self.sign_out(request)
+            elif path == CALLBACK:
+                response = await self.callback(request)
+            else:
+                try:
+                    response = await self.start(request)
+                except (httpx.HTTPError, httpx.InvalidURL, OAuth2Error, TimeoutError, ValueError, TypeError):
+                    response = PlainTextResponse('Sign-in provider unavailable', 503, headers=CONTROL_HEADERS)
+            await response(scope, receive, send)
+            return
+
+        # Edit the raw ASGI header list: this drops every copy, including duplicates/case variants.
+        # Do not synthesize Origin; account authorization needs the browser's actual value(s).
+        headers = [(k, v) for k, v in scope['headers'] if k.lower() not in UPSTREAM_HEADERS]
+        key = cookie(request, SESSION_COOKIE)
+        session = self.live_session(key)
+        if session:
+            headers.extend(((b'x-chat-ai-proxy-secret', self.secret),
+                            (b'x-chat-ai-oidc-subject', session.subject.encode('ascii'))))
+        # Wrap send only; do not buffer SSE, uploads or downloads. Stop future SSE frames if this
+        # exact browser session expires or is signed out; the backend independently checks allowlist status.
+        stream = False
+        with anyio.CancelScope() as stream_scope:
+            async def forward(message):
+                nonlocal stream
+                if message['type'] == 'http.response.start':
+                    outgoing = message.get('headers', [])
+                    stream = any(k.lower() == b'content-type' and v.startswith(b'text/event-stream') for k, v in outgoing)
+                    if path == '/api' or path.startswith('/api/'):
+                        message = {**message, 'headers': [
+                            (k, v) for k, v in outgoing if k.lower() != b'cache-control'
+                        ] + [(b'cache-control', b'no-store')]}
+                elif stream and session and self.live_session(key) is not session:
+                    await send({'type': 'http.response.body', 'body': b'', 'more_body': False})
+                    stream_scope.cancel()
+                    await anyio.lowlevel.checkpoint()
+                await send(message)
+
+            await self.app({**scope, 'headers': headers}, receive, forward)
+
+
+def create_app():
+    """Uvicorn factory; backend is an in-process target, never an additional listener."""
+    from agent.agentsessionstate.config import load
+
+    enterprise = load().enterprise
+    if enterprise is None:
+        raise RuntimeError('OIDC ingress requires enterprise mode in CHAT_AI_CONFIG')
+    provider = Provider(enterprise.issuer, enterprise.origin,
+                        os.environ.get('CHAT_AI_OIDC_CLIENT_ID', ''), os.environ.get('CHAT_AI_OIDC_CLIENT_SECRET', ''),
+                        os.environ.get('CHAT_AI_OIDC_TOKEN_AUTH_METHOD', 'client_secret_basic'),
+                        os.environ.get('CHAT_AI_OIDC_PROMPT', 'select_account'))
+    from agent.web.app import app
+
+    accounts = app.state.accounts
+    return OIDCIngress(app, accounts.settings if accounts is not None else None, provider)

@@ -18,7 +18,7 @@ interface Props {
   accessMode: AccessMode; accessDisabled: boolean; approvals: ReactNode;
   onAccessChange: (mode: AccessMode) => void;
   ready: boolean; connected: boolean; connectionFailed?: boolean; busy: boolean;
-  readOnly: boolean;
+  readOnly: boolean; sandbox?: boolean;
   pending: 'send' | 'stop' | 'model' | null;
   model: Model | null; models: ModelGroup[];
   modelsRefreshing: boolean; modelsError: string | null; onRefreshModels: () => Promise<void>;
@@ -41,11 +41,15 @@ interface Props {
 }
 
 export function Composer(props: Props) {
-  const [text, setText] = useState(() => readTextDraft(props.sessionId));
+  const [text, setText] = useState(() => props.sandbox ? '' : readTextDraft(props.sessionId));
   const [editNotice, setEditNotice] = useState<string | null>(null);
   const [recalling, setRecalling] = useState(false);
   const editLock = useRef(false);
-  function updateText(value: string) { setEditNotice(null); writeTextDraft(props.sessionId, value); setText(value); }
+  function updateText(value: string) {
+    setEditNotice(null);
+    if (!props.sandbox) writeTextDraft(props.sessionId, value);
+    setText(value);
+  }
   const textarea = useRef<HTMLTextAreaElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -73,19 +77,19 @@ export function Composer(props: Props) {
     const element = textarea.current;
     if (element) { element.style.height = 'auto'; element.style.height = `${Math.min(element.scrollHeight, 220)}px`; }
   }, [text]);
-  const canEditFiles = !props.readOnly && props.ready && props.connected && !props.pending && !recalling && !draft.uploading && !fileDraft.uploading;
+  const canEditFiles = !props.sandbox && !props.readOnly && props.ready && props.connected && !props.pending && !recalling && !draft.uploading && !fileDraft.uploading;
   const canEditImages = canEditFiles;
-  const hasInput = Boolean(text.trim() || draft.ids.length || fileDraft.files.length);
+  const hasInput = Boolean(text.trim() || (!props.sandbox && (draft.ids.length || fileDraft.files.length)));
   const stopAction = props.busy && !hasInput;
   const disabled = props.readOnly || recalling || Boolean(props.pending) || (props.sessionId === null && !props.ready) ||
     (props.busy && (!props.ready || !props.connected)) ||
     (!stopAction && (draft.uploading || fileDraft.uploading || !hasInput));
   async function send() {
     const content = text;
-    const images = [...draft.ids];
-    const files = [...fileDraft.files];
+    const images = props.sandbox ? [] : [...draft.ids];
+    const files = props.sandbox ? [] : [...fileDraft.files];
     if (await (props.busy ? props.onGuide : props.onSend)(content, images, files.map(file => file.id))) {
-      if (clearTextDraftIfUnchanged(props.sessionId, content) && textRef.current === content) setText('');
+      if ((props.sandbox || clearTextDraftIfUnchanged(props.sessionId, content)) && textRef.current === content) setText('');
       draft.remove(images); fileDraft.remove(files.map(file => file.id));
       textarea.current?.focus();
     }
@@ -99,7 +103,7 @@ export function Composer(props: Props) {
 
   async function editGuidance(item: PendingGuidance) {
     if (editLock.current || !props.ready || !props.connected || props.readOnly) return;
-    if (readTextDraft(props.sessionId).length || draft.ids.length || fileDraft.files.length || draft.uploading || fileDraft.uploading) {
+    if (textRef.current.length || (!props.sandbox && (draft.ids.length || fileDraft.files.length || draft.uploading || fileDraft.uploading))) {
       setEditNotice('输入栏已有内容，请先处理后再修改引导。');
       return;
     }
@@ -146,11 +150,11 @@ export function Composer(props: Props) {
           });
         }
       }}>
-      <ImageAttachments sessionId={props.sessionId}
+      {!props.sandbox && <ImageAttachments sessionId={props.sessionId}
         images={draft.ids.map(id => draftImages.find(image => image.id === id)).filter((image): image is ImageAsset => Boolean(image))}
         previewUrls={props.sessionId === null ? new Map(draft.localImages.map(image => [image.id, image.previewUrl])) : undefined}
-        disabled={!canEditImages} onRemove={id => draft.remove([id])} />
-      {fileDraft.files.length > 0 && <div className="file-attachments">{fileDraft.files.map(file =>
+        disabled={!canEditImages} onRemove={id => draft.remove([id])} />}
+      {!props.sandbox && fileDraft.files.length > 0 && <div className="file-attachments">{fileDraft.files.map(file =>
         <span className="file-chip" key={file.id} title={file.path}><Icon name="attachment" size={16} />
           <span className="file-chip-name">{file.name}</span>
           <button type="button" className="icon-button" aria-label={`移除附件 ${file.name}`} disabled={!canEditFiles}
@@ -186,7 +190,7 @@ export function Composer(props: Props) {
           }
         }} />
       <div className="composer-actions"><div className="composer-left-actions">
-        <details className="attachment-menu" ref={menu}>
+        {!props.sandbox && <details className="attachment-menu" ref={menu}>
           <summary className="icon-button image-upload-button" aria-label="添加内容" title="添加内容"><Icon name="plus" /></summary>
           <div className="attachment-options">
             <button type="button" disabled={!canEditImages || draft.ids.length >= 8}
@@ -196,7 +200,7 @@ export function Composer(props: Props) {
             <button type="button" disabled={!canEditFiles}
               onClick={() => { menu.current?.removeAttribute('open'); folderInput.current?.click(); }}><Icon name="folder" size={16} />文件夹</button>
           </div>
-        </details>
+        </details>}
         <select className={`access-picker ${props.accessMode}`} aria-label="访问模式" value={props.accessMode}
           disabled={props.accessDisabled} onChange={event => props.onAccessChange(event.target.value as AccessMode)}>
           <option value="audit">审计</option><option value="full_access">完全访问</option>

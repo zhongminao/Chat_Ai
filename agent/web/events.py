@@ -62,16 +62,16 @@ async def _session_frames(runtime: SessionRuntime, after: int, live):
             cursor = event['seq']
             yield display_event(event), cursor
         yield {'type': 'session.ready', 'seq': state['seq']}, None
-        ticks = 0
+        clock = asyncio.get_running_loop().time
+        last_frame = clock()
         while await live():
             try:
                 event = channel.get_nowait()
             except queue.Empty:
                 await asyncio.sleep(.1)
-                ticks += 1
-                if ticks >= 150:
+                if clock() - last_frame >= HEARTBEAT_SECONDS:
                     yield None, None
-                    ticks = 0
+                    last_frame = clock()
                 continue
             if event['seq'] <= cursor:
                 continue
@@ -81,20 +81,23 @@ async def _session_frames(runtime: SessionRuntime, after: int, live):
             for item in pending:
                 cursor = item['seq']
                 yield display_event(item), cursor
+                last_frame = clock()
     finally:
         runtime.bus.unsubscribe(channel)
 
 
-async def session_events(runtime: SessionRuntime, request, after: int, *, stopping=None):
+async def session_events(runtime: SessionRuntime, request, after: int, *, stopping=None, allowed=None):
     async def live():
         return not (stopping is not None and stopping.is_set()) and not await request.is_disconnected()
 
     async with aclosing(_session_frames(runtime, after, live)) as frames:
         async for data, sequence in frames:
+            if allowed is not None and not await allowed():
+                break
             yield HEARTBEAT if data is None else encode(data, sequence)
 
 
-async def mux_session_events(lookup, cursors: dict[str, int], *, stopping=None):
+async def mux_session_events(lookup, cursors: dict[str, int], *, stopping=None, allowed=None):
     # Bound the fan-in so large replay batches don't accumulate a second copy
     # of the journal when the connection applies backpressure.
     output: asyncio.Queue[tuple[str, bool]] = asyncio.Queue(maxsize=64)
@@ -135,6 +138,8 @@ async def mux_session_events(lookup, cursors: dict[str, int], *, stopping=None):
                 frame = HEARTBEAT
             else:
                 active -= failed
+            if allowed is not None and not await allowed():
+                break
             yield frame
             last_frame = clock()
     finally:
@@ -144,7 +149,7 @@ async def mux_session_events(lookup, cursors: dict[str, int], *, stopping=None):
             await asyncio.gather(*workers, return_exceptions=True)
 
 
-class MuxStreamingResponse(StreamingResponse):
+class EventStreamingResponse(StreamingResponse):
     async def __call__(self, scope, receive, send):
         try:
             await super().__call__(scope, receive, send)

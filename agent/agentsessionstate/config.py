@@ -3,6 +3,7 @@ import yaml
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..enterprise.settings import EnterpriseSettings, load_enterprise
 from ..model.catalog import ModelCatalog
 from ..tools.approval import MODES
 from ..tools.extractive import DEFAULT_CONTEXT_CHARS
@@ -27,6 +28,7 @@ class Config:
     approval_mode: str = "audit"
     read_file: dict[str, int] = field(default_factory=dict)
     skill_search: dict[str, str] = field(default_factory=dict)
+    enterprise: EnterpriseSettings | None = None
 
 
 def _path(root: Path, value: str) -> Path:
@@ -123,6 +125,7 @@ def load(path: Path | None = None) -> Config:
 
     return Config(
         model=catalog.default().as_dict(),
+        enterprise=load_enterprise(data.get("enterprise")),
         storage_dir=storage_dir,
         skill_search=skill_search,
         providers_file=providers_file,

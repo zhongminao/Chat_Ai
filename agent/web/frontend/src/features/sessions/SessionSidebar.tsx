@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { SessionSummary } from '../../api/types';
 import { Icon } from '../../ui/Icon';
 import { SessionRow } from './SessionRow';
@@ -17,9 +17,10 @@ interface Props {
   open: boolean;
   busy: boolean;
   onSelect: (id: string) => void;
-  onCreate: () => void;
+  onCreate?: () => void;
   onDelete: (id: string) => void;
   onClose: () => void;
+  footer?: ReactNode;
 }
 
 export function SessionSidebar(props: Props) {
@@ -45,9 +46,9 @@ export function SessionSidebar(props: Props) {
       <div className="sidebar-heading"><span className="brand">chat_ai</span>
         <button className="icon-button" aria-label="关闭会话列表" title="收起会话列表" onClick={props.onClose}><Icon name="menu" /></button>
       </div>
-      <button className="new-session" onClick={props.onCreate} disabled={props.loading}>
+      {props.onCreate && <button className="new-session" onClick={props.onCreate} disabled={props.loading}>
         <Icon name="plus" />新会话
-      </button>
+      </button>}
       <div className="session-list session-groups">
         {props.loading && <p className="muted sidebar-empty">加载中…</p>}
         {pinned.length > 0 && <section className="session-group" aria-label="置顶会话">
@@ -83,6 +84,7 @@ export function SessionSidebar(props: Props) {
           })}
         </nav>}
       </section>
+      {props.footer}
     </aside>
   </>;
 }

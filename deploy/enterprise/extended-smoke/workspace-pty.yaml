@@ -1,0 +1,50 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gvisor-pilot-workspace
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: gvisor-pilot
+handler: runsc
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: workspace-pty
+  namespace: gvisor-pilot-workspace
+spec:
+  automountServiceAccountToken: false
+  runtimeClassName: gvisor-pilot
+  restartPolicy: Never
+  securityContext:
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  volumes:
+    - name: workspace
+      emptyDir:
+        sizeLimit: 16Mi
+  containers:
+    - name: smoke
+      image: docker.io/rancher/mirrored-library-busybox@sha256:fd7dc98638c8e305f4dc34e979f1c0fdfdcaeb0fbf8fcff77ae834b6da3d7e6e
+      imagePullPolicy: Never
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      resources:
+        requests: {cpu: 20m, memory: 16Mi}
+        limits: {cpu: 100m, memory: 64Mi}
+      volumeMounts:
+        - name: workspace
+          mountPath: /workspace
+      workingDir: /workspace
+      command: ['/bin/sh', '-ec', 'exec sleep 180']

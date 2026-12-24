@@ -12,12 +12,21 @@ import { useBackgroundProcesses } from '../features/watch/useBackgroundProcesses
 import { AgentTabs } from '../features/sessions/AgentTabs';
 import { useApprovals } from '../features/approvals/useApprovals';
 import { ApprovalPanel } from '../features/approvals/ApprovalPanel';
+import { AccountGate } from '../features/accounts/AccountGate';
+import { EnterpriseAccount } from '../features/accounts/EnterpriseAccount';
+import type { EnterpriseIdentity } from '../api/types';
 
 export function App() {
+  return <AccountGate>{account => account.mode === 'local'
+    ? <Workspace /> : <Workspace account={account} key={account.id} />}</AccountGate>;
+}
+
+function Workspace({ account }: { account?: EnterpriseIdentity }) {
   const sessions = useSessions();
-  const approvals = useApprovals(sessions.selected);
+  const historyOnly = Boolean(account && account.execution_enabled !== true);
+  const approvals = useApprovals(historyOnly ? null : sessions.selected);
   const conversation = useConversation(sessions.selected, sessions.sessions, () => { void sessions.refresh(); });
-  const newConversation = useNewConversation(id => { sessions.select(id); void sessions.refresh(); }, conversation.sendTo, sessions.defaultModel, sessions.models);
+  const newConversation = useNewConversation(id => { sessions.select(id); void sessions.refresh(); }, conversation.sendTo, sessions.defaultModel, sessions.models, Boolean(account));
   const isDraft = sessions.selected === null;
   const draftSending = isDraft && newConversation.sending;
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -47,7 +56,8 @@ export function App() {
       updating={sessions.updating} onUpdate={sessions.update} readThrough={conversation.readThrough} syncedThrough={conversation.confirmed}
       activeBusy={conversation.ready ? conversation.busy : undefined}
       onClose={closeSidebar} onSelect={id => { sessions.select(id); setSidebarOpen(false); }}
-      onCreate={() => { sessions.select(null); setSidebarOpen(false); }} onDelete={id => { void sessions.remove(id).then(removed => { if (removed) conversation.clearOutbox(id); }); }} />
+      footer={account && <EnterpriseAccount account={account} />}
+      onCreate={historyOnly ? undefined : () => { sessions.select(null); setSidebarOpen(false); }} onDelete={id => { void sessions.remove(id).then(removed => { if (removed) conversation.clearOutbox(id); }); }} />
     <main className={`workspace${hasHeader ? "" : " no-agent-header"}`}>
       <div className="workspace-top">
         <header className="workspace-header" hidden={!hasHeader}>
@@ -65,13 +75,14 @@ export function App() {
           {sessions.error && sessions.selected && <button className="icon-button" aria-label="关闭错误提示" onClick={sessions.clearError}><Icon name="close" size={16} /></button>}
         </div>}
       </div>
-      <MessageList key={`messages:${sessions.selected ?? 'empty'}`} items={conversation.items} outbox={conversation.outbox} onRetry={conversation.retryMessage}
+      <MessageList key={`messages:${sessions.selected ?? 'empty'}`} items={conversation.items} outbox={historyOnly ? undefined : conversation.outbox} onRetry={historyOnly ? undefined : conversation.retryMessage}
         busy={conversation.busy && (conversation.execution !== null || conversation.outbox.length === 0)} assistantId={conversation.assistantId}
         waitingCallIds={waitingCallIds} hasMore={conversation.hasMore} loadingMore={conversation.loadingMore}
         historyError={conversation.historyError} onLoadMore={() => { void conversation.loadMore(); }} revision={conversation.revision}
-        sessionId={sessions.selected} images={conversation.images} canAnswer={conversation.ready && conversation.connected}
+        sessionId={sessions.selected} images={conversation.images} canAnswer={!historyOnly && conversation.ready && conversation.connected}
         loading={sessions.loading || Boolean(sessions.selected && !conversation.ready && !conversation.error && !conversation.items.length)}
-        footer={
+        historyOnly={historyOnly}
+        footer={historyOnly ? <p className="account-preview" role="status">企业预览：暂不支持执行 Agent 或发送消息。</p> :
           <Composer key={`composer:${sessions.selected ?? 'empty'}`} ready={isDraft ? !sessions.loading : conversation.ready} connected={isDraft || conversation.connected}
             connectionFailed={!isDraft && conversation.connectionFailed}
             accessMode={isDraft ? newConversation.accessMode : approvals.snapshot?.mode ?? 'audit'}
@@ -79,7 +90,7 @@ export function App() {
             onAccessChange={isDraft ? newConversation.setAccessMode : approvals.setMode}
             approvals={<ApprovalPanel requests={approvals.snapshot?.pending ?? []} sessionId={sessions.selected}
               disabled={approvals.pending} onDecide={approvals.decide} onStop={approvals.stop} />}
-            contextUsage={conversation.contextUsage} readOnly={readOnly}
+            contextUsage={conversation.contextUsage} readOnly={readOnly} sandbox={Boolean(account)}
             busy={!isDraft && conversation.busy} pending={isDraft ? draftSending ? 'send' : null : conversation.pending} model={isDraft ? newConversation.model : conversation.model} models={sessions.models}
             modelsRefreshing={sessions.modelsRefreshing} modelsError={sessions.modelsError} onRefreshModels={sessions.refreshModels}
             sessionId={sessions.selected} images={conversation.images} onUploaded={conversation.registerImage}

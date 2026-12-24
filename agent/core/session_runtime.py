@@ -16,6 +16,7 @@ from ..storage.web_messages import WebMessageReceipts, message_fingerprint
 from ..agentsessionstate.commands import SwitchModel
 from ..agentsessionstate.state import AgentState, StateUpdate
 from ..agentsessionstate import transitions
+from ..enterprise.sandbox import Sandbox, WORKSPACE
 from ..tools.approval import ApprovalGate
 from ..tools.processes import ProcessSessions
 from ..tools.questions import QuestionGate
@@ -35,7 +36,10 @@ class SessionRuntime:
         self.bus = EventBus()
         self.session = registry.store.open(session_id, self.bus.publish)
         self.session.workspace.mkdir(exist_ok=True)
-        self.processes = ProcessSessions(self.session.workspace)
+        enterprise = registry.config.enterprise
+        self.sandbox = Sandbox(enterprise.sandbox, session_id, self.session.directory) if enterprise and enterprise.sandbox else None
+        self.processes = self.sandbox or ProcessSessions(self.session.workspace)
+        self.tool_workspace = WORKSPACE if enterprise else self.session.workspace
         self.meta = registry.store.metadata(session_id)
         records = self.session.events.read()
         self.parent_session_id = self.meta.get("parent_session_id")
@@ -61,6 +65,7 @@ class SessionRuntime:
         self.busy = False
         self._web_receipts = WebMessageReceipts(registry.store.database, session_id)
         self._active_web_message_id: str | None = None
+        self._active_account = None
         self.submitting = False
         self.closed = False
         self.worker = threading.Thread(target=self._worker, daemon=True, name=f"session-{session_id[:8]}")
@@ -71,7 +76,7 @@ class SessionRuntime:
         with self._state_lock:
             if self._state is None:
                 self._state = build_state(self.registry.config, self.meta, self.session.events.read(),
-                                          self.session.workspace, self.registry.catalog)
+                                          self.tool_workspace, self.registry.catalog)
             return self._state
 
     def apply(self, update: StateUpdate) -> None:
@@ -92,6 +97,8 @@ class SessionRuntime:
 
     @property
     def agent(self):
+        if not self.registry.execution_enabled:
+            raise RuntimeError('Isolated execution is not available in this pilot')
         with self._agent_lock:
             if self._agent is None:
                 self._agent = build_agent(self)
@@ -102,9 +109,14 @@ class SessionRuntime:
             raise ValueError("Child sessions are read-only; delegate another task instead")
         self.start(self.agent.prepare_input(content))
 
-    def enqueue_web(self, identifier: str, content: str, images: list[str], files: list[str]) -> dict:
+    def enqueue_web(self, identifier: str, content: str, images: list[str], files: list[str], *, account=None) -> dict:
+        if not self.registry.execution_enabled:
+            raise RuntimeError('Isolated execution is not available in this pilot')
         fingerprint = message_fingerprint(content, images, files)
         with self.lock:
+            if self.sandbox and (not account or account['id'] != self.meta.get('owner_id') or
+                                 not self.registry.accounts.still_active(account['id'], account['generation'])):
+                raise PermissionError('Account access denied')
             if receipt := self._web_receipts.find(identifier):
                 return self._web_ack(identifier, fingerprint, receipt)
             if self.parent_session_id:
@@ -118,6 +130,7 @@ class SessionRuntime:
                               videos=FileStore.video_ids(attachments))
             if receipt := self._web_receipts.reserve(identifier, fingerprint):
                 return self._web_ack(identifier, fingerprint, receipt)
+            self._active_account = account
             self.start(value)
             self._active_web_message_id = identifier
             return {"accepted": True, "client_message_id": identifier}
@@ -214,6 +227,8 @@ class SessionRuntime:
             self._wake_watch()
 
     def start(self, content):
+        if not self.registry.execution_enabled:
+            raise RuntimeError('Isolated execution is not available in this pilot')
         task_input = normalize_input(content).text if self.parent_session_id else None
         with self.lock:
             if self.closed or self.busy:
@@ -276,6 +291,13 @@ class SessionRuntime:
                     self.queue.task_done()
                 return
             try:
+                if self.sandbox:
+                    with self.lock:
+                        account = self._active_account
+                    if (not account or not self.registry.accounts.still_active(account['id'], account['generation'])
+                            or self.control.stopped):
+                        raise PermissionError('Account or sandbox turn is no longer active')
+                    self.sandbox.prepare()
                 self.agent.run(content)
             except Exception as exc:
                 with self.lock:
@@ -291,5 +313,6 @@ class SessionRuntime:
                         self.steering.run_id = None
                         self.busy = False
                         self._active_web_message_id = None
+                        self._active_account = None
                         self.submitting = False
                     self.queue.task_done()

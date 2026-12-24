@@ -1,0 +1,358 @@
+"""Offline OIDC smoke: browser redirects/cookies, local IdP, real account routes/SQLite."""
+
+import asyncio
+import importlib.util
+import json
+import warnings
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic, time
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlencode
+
+import httpx
+import jwt
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.testclient import TestClient
+from oauthlib.oauth2 import WebApplicationClient
+
+from agent.agentsessionstate.config import load
+from agent.core.session_registry import SessionRegistry
+from agent.enterprise.settings import EnterpriseSettings
+from deploy.enterprise.oidc.gateway import FLOW_COOKIE, SESSION_COOKIE, OIDCIngress, create_app
+from deploy.enterprise.oidc.provider import CALLBACK, Provider
+
+
+ORIGIN = 'https://chat.example.test'
+ISSUER = 'https://id.example.test/realm'
+CLIENT = 'enterprise:client'
+CLIENT_SECRET = '+ synthetic : secret /'
+ADMIN = 'opaque.Admin~Subject'
+MEMBER = 'case-sensitive.Member'
+SETTINGS = EnterpriseSettings(ISSUER, ORIGIN, ADMIN, 'synthetic-secret-' * 3)
+
+
+class FakeIdP:
+    """An isolated ASGI test provider; only synthetic keypair and settings."""
+
+    def __init__(self):
+        self.app = FastAPI()
+        self.signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        self.other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        self.codes = {}
+        self.claims = {}
+        self.wrong_signature = False
+        self.wrong_discovery_issuer = False
+        self.insecure_metadata = False
+        self.wrong_header = {}
+        self.custom_jwks = None
+        self.token_count = 0
+        self.auth_method = 'client_secret_basic'
+        self.token_redirect = None
+        self.expected_redirect = ORIGIN + CALLBACK
+        self.token_barrier = None
+        for path, handler, method in (
+            ('/.well-known/openid-configuration', self.discovery, 'GET'),
+            ('/authorize', self.authorize, 'GET'),
+            ('/token', self.token, 'POST'),
+            ('/keys', self.keys, 'GET'),
+        ):
+            self.app.add_api_route('/realm' + path, handler, methods=[method])
+
+    def discovery(self):
+        return {'issuer': ISSUER if not self.wrong_discovery_issuer else ISSUER + '-wrong',
+                'authorization_endpoint': ISSUER + '/authorize',
+                'token_endpoint': (ISSUER.replace('https:', 'http:') if self.insecure_metadata else ISSUER) + '/token',
+                'jwks_uri': ISSUER + '/keys', 'response_types_supported': ['code'],
+                'id_token_signing_alg_values_supported': ['RS256'], 'code_challenge_methods_supported': ['S256'],
+                'authorization_response_iss_parameter_supported': True,
+                'token_endpoint_auth_methods_supported': [self.auth_method]}
+
+    def authorize(self, req: Request):
+        params = req.query_params
+        assert params['client_id'] == CLIENT
+        assert params['redirect_uri'] == self.expected_redirect
+        assert params['response_type'] == 'code'
+        assert params['scope'] == 'openid'
+        assert params['code_challenge_method'] == 'S256'
+        assert params['prompt'] == 'select_account'
+        assert params['state'] and params['nonce'] and params['code_challenge']
+        code = f'one-use-{len(self.codes)}'
+        self.codes[code] = dict(params)
+        return RedirectResponse(self.expected_redirect + '?' + urlencode(
+            {'code': code, 'state': params['state'], 'iss': ISSUER}), status_code=303)
+
+    async def token(self, req: Request):
+        self.token_count += 1
+        body = parse_qs((await req.body()).decode())
+        if self.auth_method == 'client_secret_basic':
+            assert req.headers['authorization'] == 'Basic ZW50ZXJwcmlzZSUzQWNsaWVudDolMkIrc3ludGhldGljKyUzQStzZWNyZXQrJTJG'
+            assert 'client_id' not in body and 'client_secret' not in body
+        else:
+            assert 'authorization' not in req.headers
+            assert body['client_id'] == [CLIENT] and body['client_secret'] == [CLIENT_SECRET]
+        assert req.headers['content-type'] == 'application/x-www-form-urlencoded'
+        assert body['grant_type'] == ['authorization_code']
+        assert body['redirect_uri'] == [self.expected_redirect]
+        params = self.codes[body['code'][0]]
+        assert params is not None
+        self.codes[body['code'][0]] = None
+        assert WebApplicationClient(CLIENT).create_code_challenge(body['code_verifier'][0], 'S256') == params['code_challenge']
+        if self.token_barrier:
+            started, release = self.token_barrier
+            started.set()
+            await release.wait()
+        if self.token_redirect:
+            return RedirectResponse(self.token_redirect, 307)
+        now = int(time())
+        claims = {'iss': ISSUER, 'sub': ADMIN, 'aud': CLIENT, 'iat': now, 'exp': now + 600,
+                  'nonce': params['nonce'], 'email': 'not-an-account@example.test', 'preferred_username': 'not-admin'}
+        claims.update(self.claims)
+        token = jwt.encode(claims, self.other_key if self.wrong_signature else self.signing_key,
+                           algorithm='RS256', headers={'kid': 'fake-signing-key', **self.wrong_header})
+        return JSONResponse({'id_token': token, 'token_type': 'Bearer', 'access_token': 'synthetic-access-token'})
+
+    def keys(self):
+        if self.custom_jwks is not None:
+            return self.custom_jwks
+        public = jwt.algorithms.RSAAlgorithm.to_jwk(self.signing_key.public_key(), as_dict=True)
+        return {'keys': [{**public, 'kid': 'fake-signing-key', 'alg': 'RS256', 'use': 'sig'}]}
+
+    def http_client(self):
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), trust_env=False, follow_redirects=False)
+
+
+class OIDCIntegrationTests(TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory(prefix='chat-ai-oidc-test-')))
+        project = Path(__file__).resolve().parents[3]
+        config_path = root / 'test.yml'
+        config_path.write_text(json.dumps({
+            'storage_dir': str(root / 'storage'),
+            'providers_file': str(project / 'agent/model/providers/providers.yaml'),
+            'system_prompt_file': str(project / 'prompts/main_agent.md'),
+            'child_system_prompt_file': str(project / 'prompts/child_agent.md'),
+            'skill_search': {'embed_url': '', 'rerank_url': ''},
+            'enterprise': {'issuer': ISSUER, 'origin': ORIGIN, 'bootstrap_subject': ADMIN},
+        }))
+        self.env = self.enterContext(patch.dict('os.environ', {
+            'CHAT_AI_CONFIG': str(config_path), 'CHAT_AI_ENTERPRISE_PROXY_SECRET': SETTINGS.proxy_secret,
+            'CHAT_AI_OIDC_CLIENT_ID': CLIENT, 'CHAT_AI_OIDC_CLIENT_SECRET': CLIENT_SECRET,
+            'CHAT_AI_OIDC_TOKEN_AUTH_METHOD': 'client_secret_basic', 'CHAT_AI_OIDC_PROMPT': 'select_account',
+        }))
+        self.idp = FakeIdP()
+        self.browser_idp = TestClient(self.idp.app, base_url=ISSUER, follow_redirects=False)
+        self.enterContext(self.browser_idp)
+        self.registry = SessionRegistry(load())
+        self.addCleanup(self.registry.store.database.close)
+        spec = importlib.util.spec_from_file_location('agent.web._oidc_test_app', project / 'agent/web/app.py')
+        backend = importlib.util.module_from_spec(spec)
+        with patch('agent.core.session_registry.SessionRegistry', return_value=self.registry):
+            spec.loader.exec_module(backend)
+        self.backend = backend
+        self.trace = []
+
+        async def target(scope, receive, send):
+            if scope['type'] == 'http':
+                self.trace.append(scope['headers'])
+            await backend.app(scope, receive, send)
+
+        self.provider = Provider(ISSUER, ORIGIN, CLIENT, CLIENT_SECRET)
+        self.gateway = OIDCIngress(target, SETTINGS, self.provider, client_factory=self.idp.http_client)
+        self.browser = self.enterContext(TestClient(self.gateway, base_url=ORIGIN, follow_redirects=False))
+
+    def start(self, browser=None):
+        browser = self.browser if browser is None else browser
+        start = browser.get('/oauth2/start?rd=%2F', headers={'sec-fetch-site': 'same-origin'})
+        self.assertEqual(start.status_code, 303, start.text)
+        self.assertTrue(start.headers['location'].startswith(ISSUER + '/authorize?'))
+        cookie = start.headers['set-cookie']
+        for flag in ('HttpOnly', 'SameSite=lax', 'Secure', 'Path=/'):
+            self.assertIn(flag, cookie)
+        self.assertIn(FLOW_COOKIE, cookie)
+        self.assertNotIn('Domain=', cookie)
+        auth = self.browser_idp.get(start.headers['location'])
+        self.assertEqual(auth.status_code, 303)
+        self.assertTrue(auth.headers['location'].startswith(ORIGIN + CALLBACK + '?'))
+        return auth.headers['location']
+
+    def login(self, browser=None):
+        browser = self.browser if browser is None else browser
+        destination = self.start(browser)
+        completed_flow = browser.cookies[FLOW_COOKIE]
+        callback = browser.get(destination, headers={'sec-fetch-site': 'cross-site'})
+        self.assertNotIn(completed_flow, self.gateway.flows)
+        self.assertEqual(callback.status_code, 303, callback.text)
+        self.assertEqual(callback.headers['location'], '/')
+        cookies = callback.headers.get_list('set-cookie')
+        self.assertTrue(any(SESSION_COOKIE in line and 'HttpOnly' in line and 'Secure' in line for line in cookies))
+        self.assertTrue(any(FLOW_COOKIE in line and 'Max-Age=0' in line for line in cookies))
+        return browser.get('/api/account')
+
+    def test_real_redirect_cookies_headers_origin_and_logout(self):
+        raw = [(b'x-chat-ai-proxy-secret', SETTINGS.proxy_secret.encode()), (b'X-Chat-Ai-Proxy-Secret', b'spoofed'),
+               (b'x-chat-ai-oidc-subject', ADMIN.encode()), (b'X-Chat-Ai-Oidc-Subject', b'counterfeit'),
+               (b'authorization', b'Bearer synthetic-forged'), (b'origin', ORIGIN.encode())]
+        status = self.browser.get('/api/account', headers=raw)
+        self.assertEqual(status.status_code, 401)
+        self.assertEqual(status.headers['cache-control'], 'no-store')
+        self.assertTrue({k.lower() for k, _ in self.trace[-1]}.isdisjoint(
+            {b'x-chat-ai-proxy-secret', b'x-chat-ai-oidc-subject', b'authorization'}))
+        self.assertEqual(self.login().json()['role'], 'admin')
+        signed_in = self.browser.get('/api/account', headers=raw)
+        self.assertEqual(signed_in.status_code, 200)
+        self.assertEqual([v for k, v in self.trace[-1] if k.lower() == b'x-chat-ai-oidc-subject'], [ADMIN.encode()])
+        self.assertEqual([v for k, v in self.trace[-1] if k.lower() == b'x-chat-ai-proxy-secret'], [SETTINGS.proxy_secret.encode()])
+        self.assertNotIn(b'cookie', [k for k, _ in self.trace[-1]])
+        invalid_origin = self.browser.post('/api/accounts', headers={'origin': 'https://bad.example'},
+                                           json={'subject': MEMBER, 'name': 'New Member', 'role': 'member'})
+        self.assertEqual(invalid_origin.status_code, 403)
+        valid_origin = self.browser.post('/api/accounts', headers={'origin': ORIGIN},
+                                         json={'subject': MEMBER, 'name': 'New Member', 'role': 'member'})
+        self.assertEqual(valid_origin.status_code, 200, valid_origin.text)
+        prior = self.browser.cookies[SESSION_COOKIE]
+        self.assertEqual(self.browser.get('/oauth2/sign_out', headers={'sec-fetch-site': 'cross-site'}).status_code, 403)
+        self.assertEqual(self.browser.get('/api/account').status_code, 200)
+        logout = self.browser.get('/oauth2/sign_out?rd=https://bad.example')
+        self.assertEqual(logout.headers['location'], '/')
+        self.assertEqual(logout.headers['clear-site-data'], '"storage"')
+        self.assertEqual(self.browser.get('/api/account').status_code, 401)
+        self.assertEqual(self.browser.get('/api/account', headers={'Cookie': f'{SESSION_COOKIE}={prior}'}).status_code, 401)
+
+    def test_exact_sub_allowlist_not_email_case_or_username(self):
+        for subject in ('not-allowlisted', ADMIN.lower()):
+            with self.subTest(subject=subject):
+                self.idp.claims = {'sub': subject, 'email': ADMIN, 'preferred_username': ADMIN}
+                self.assertEqual(self.login().status_code, 403)
+        self.idp.claims = {}
+        self.assertEqual(self.login().status_code, 200)
+
+    def test_one_time_state_nonce_and_signature_issuer_audience_expiration_checks(self):
+        callback = self.start()
+        flow_cookie = self.browser.cookies[FLOW_COOKIE]
+        tampered = callback.replace('state=', 'state=bogus&unused=')
+        self.assertEqual(self.browser.get(tampered).status_code, 401)
+        self.assertEqual(self.idp.token_count, 0)
+        self.assertEqual(self.browser.get(callback, headers={'cookie': f'{FLOW_COOKIE}={flow_cookie}'}).status_code, 401)
+        for claims in ({'iss': ISSUER + '/another'}, {'aud': 'other-client'}, {'aud': [CLIENT, 'untrusted-audience']},
+                       {'azp': 'other-client'}, {'nonce': 'incorrect'}, {'exp': int(time()) - 60},
+                       {'iat': int(time()) + 60}, {'sub': None}, {'sub': 'subject with spaces'}, {'sub': 'é'}):
+            with self.subTest(claims=claims):
+                self.idp.claims = claims
+                self.assertEqual(self.browser.get(self.start()).status_code, 401)
+                self.assertEqual(self.browser.get('/api/account').status_code, 401)
+        self.idp.claims = {}
+        self.idp.wrong_signature = True
+        self.assertEqual(self.browser.get(self.start()).status_code, 401)
+        self.assertEqual(self.browser.get('/api/account').status_code, 401)
+        self.idp.wrong_signature = False
+        self.idp.wrong_header = {'kid': 'unrecognized-key'}
+        self.assertEqual(self.browser.get(self.start()).status_code, 401)
+        self.idp.wrong_header = {}
+        self.idp.custom_jwks = self.idp.keys()
+        self.idp.custom_jwks['keys'] *= 2
+        self.assertEqual(self.browser.get(self.start()).status_code, 401)
+
+    def test_duplicate_cookie_host_and_callback_issuer(self):
+        self.assertEqual(self.browser.get('/api/account', headers={'Host': 'wrong.example'}).status_code, 400)
+        self.assertEqual(self.browser.get('http://chat.example.test/api/account').status_code, 400)
+        callback = self.start()
+        no_issuer = callback.split('&iss=')[0]
+        self.assertEqual(self.browser.get(no_issuer).status_code, 401)
+        callback = self.start()
+        self.assertEqual(self.browser.get(callback + '&state=duplicate').status_code, 401)
+        self.assertEqual(self.idp.token_count, 0)
+        self.assertEqual(self.login().status_code, 200)
+        session = self.browser.cookies[SESSION_COOKIE]
+        self.assertEqual(self.browser.get('/api/account', headers=[('cookie', f'{SESSION_COOKIE}={session}'),
+                                                                  ('cookie', f'{SESSION_COOKIE}={session}')]).status_code, 401)
+        self.gateway.sessions[session] = replace(self.gateway.sessions[session], deadline=monotonic() - 1)
+        self.assertEqual(self.browser.get('/api/account').status_code, 401)
+
+    def test_bad_discovery_and_provider_redirect_fail_closed(self):
+        self.idp.wrong_discovery_issuer = True
+        self.assertEqual(self.browser.get('/oauth2/start').status_code, 503)
+        self.idp.wrong_discovery_issuer = False
+        self.idp.insecure_metadata = True
+        self.assertEqual(self.browser.get('/oauth2/start').status_code, 503)
+        self.idp.insecure_metadata = False
+        self.idp.token_redirect = 'https://no-redirect-test.example/token'
+        self.assertEqual(self.browser.get(self.start()).status_code, 401)
+        self.assertEqual(self.browser.get('/api/account').status_code, 401)
+
+    def test_factory_and_post_client_auth(self):
+        with patch.dict('sys.modules', {'agent.web.app': SimpleNamespace(app=self.backend.app)}):
+            entrypoint = create_app()
+            self.assertIs(entrypoint.app, self.backend.app)
+            self.assertEqual(entrypoint.provider.issuer, ISSUER)
+            with patch.dict('os.environ', {'CHAT_AI_OIDC_CLIENT_SECRET': ''}):
+                with self.assertRaisesRegex(ValueError, 'client secret'):
+                    create_app()
+        self.idp.auth_method = 'client_secret_post'
+        self.gateway.provider = replace(self.provider, auth_method='client_secret_post')
+        self.assertEqual(self.login().status_code, 200)
+
+    def test_logout_revokes_existing_sse_before_the_next_frame(self):
+        self.assertEqual(self.login().status_code, 200)
+        session = self.registry.store.create(owner_id=self.browser.get('/api/account').json()['id'])
+        cookie_value = self.browser.cookies[SESSION_COOKIE]
+
+        async def verify():
+            sent, incoming = asyncio.Queue(), asyncio.Queue()
+            await incoming.put({'type': 'http.request', 'body': b''})
+            scope = {'type': 'http', 'http_version': '1.1', 'method': 'GET', 'path': '/api/session-stream',
+                     'scheme': 'https', 'query_string': f'cursor={session.id}:0'.encode(), 'asgi': {'spec_version': '2.3'},
+                     'headers': [(b'host', b'chat.example.test'), (b'cookie', f'{SESSION_COOKIE}={cookie_value}'.encode())]}
+            stream = asyncio.create_task(self.gateway(scope, incoming.get, sent.put))
+            try:
+                self.assertEqual((await asyncio.wait_for(sent.get(), 3))['status'], 200)
+                self.assertIn(b'session.init', (await asyncio.wait_for(sent.get(), 3))['body'])
+                self.assertIn(b'session.ready', (await asyncio.wait_for(sent.get(), 3))['body'])
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.gateway), base_url=ORIGIN) as client:
+                    response = await client.get('/oauth2/sign_out', headers={'cookie': f'{SESSION_COOKIE}={cookie_value}'})
+                    self.assertEqual(response.status_code, 303)
+                self.registry.get(session.id).session.events.append('session.test', content='must not leak')
+                last = await asyncio.wait_for(sent.get(), 3)
+                self.assertEqual(last, {'type': 'http.response.body', 'body': b'', 'more_body': False})
+            finally:
+                await incoming.put({'type': 'http.disconnect'})
+                await asyncio.wait_for(stream, 3)
+
+        asyncio.run(verify())
+
+    def test_logout_cancels_inflight_callback_and_parallel_replays(self):
+        callback = self.start()
+        value = self.browser.cookies[FLOW_COOKIE]
+
+        async def verify():
+            started, release = asyncio.Event(), asyncio.Event()
+            self.idp.token_barrier = (started, release)
+            headers = {'cookie': f'{FLOW_COOKIE}={value}'}
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.gateway), base_url=ORIGIN) as client:
+                in_flight = asyncio.create_task(client.get(callback, headers=headers))
+                try:
+                    await asyncio.wait_for(started.wait(), 3)
+                    self.assertEqual((await client.get(callback, headers=headers)).status_code, 401)
+                    self.assertEqual((await client.get('/oauth2/sign_out', headers=headers)).status_code, 303)
+                finally:
+                    release.set()
+                    result = await asyncio.wait_for(in_flight, 3)
+                self.assertEqual(result.status_code, 401)
+                self.assertNotIn(SESSION_COOKIE, result.headers.get('set-cookie', ''))
+                self.assertEqual(self.idp.token_count, 1)
+
+        asyncio.run(verify())
+
+    def test_minimum_signing_key_length(self):
+        self.idp.signing_key = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+        # The fake provider deliberately issues a token from a below-policy RSA key.
+        with warnings.catch_warnings():
+            warnings.filterwarnings('ignore', category=jwt.InsecureKeyLengthWarning)
+            response = self.browser.get(self.start())
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(self.browser.get('/api/account').status_code, 401)

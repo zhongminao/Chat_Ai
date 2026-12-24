@@ -21,6 +21,8 @@ def main() -> None:
     args = parser.parse_args()
 
     config = load()
+    if config.enterprise:
+        raise SystemExit("Enterprise storage is available only through authenticated Web access.")
     registry = SessionRegistry(config)
     try:
         run(args, registry)

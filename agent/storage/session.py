@@ -27,13 +27,28 @@ class Session:
 
 
 class SessionStore:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, issuer: str | None = None):
         root = root.resolve()
         self.root = root / 'sessions'
         self.root.mkdir(parents=True, exist_ok=True)
         self.database = Database(root / 'chat_ai.sqlite3')
+        self.issuer = issuer
         self._event_indexes: dict[str, dict] = {}
         try:
+            with self.database.connect(write=issuer is not None) as connection:
+                has_installation = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='enterprise_installation'"
+                ).fetchone()
+                bound = (connection.execute('SELECT issuer FROM enterprise_installation').fetchone()
+                         if has_installation else None)
+                if bound and bound['issuer'] != issuer:
+                    raise RuntimeError('Enterprise storage requires its original OIDC issuer and enterprise mode')
+                if issuer and not bound:
+                    if connection.execute('SELECT 1 FROM sessions LIMIT 1').fetchone():
+                        raise RuntimeError('Enterprise mode requires separate empty storage; no implicit adoption')
+                    connection.execute('''CREATE TABLE IF NOT EXISTS enterprise_installation (
+                        singleton INTEGER PRIMARY KEY CHECK (singleton=1), issuer TEXT NOT NULL)''')
+                    connection.execute('INSERT INTO enterprise_installation VALUES (1, ?)', (issuer,))
             with self.database.connect() as connection:
                 sessions = connection.execute('SELECT id, event_seq FROM sessions').fetchall()
             for row in sessions:
@@ -51,7 +66,6 @@ class SessionStore:
         session_id = uuid.uuid4().hex
         created = datetime.now(timezone.utc)
         parent, title = metadata.pop('parent_session_id', None), metadata.pop('title', None)
-        payload = json.dumps(metadata, ensure_ascii=False)
         directory = self.root / session_id
         directory.mkdir()
         try:
@@ -65,6 +79,14 @@ class SessionStore:
             finally:
                 os.close(directory_fd)
             with self.database.connect(write=True) as connection:
+                if self.issuer:
+                    owner = metadata.get('owner_id')
+                    if parent:
+                        owner = self._owner(connection, parent)
+                    if not owner:
+                        raise ValueError('Enterprise session requires a verified owner')
+                    metadata['owner_id'] = owner
+                payload = json.dumps(metadata, ensure_ascii=False)
                 connection.execute('''INSERT INTO sessions (id, parent_session_id, created_at, updated_at, title, metadata)
                     VALUES (?, ?, ?, ?, ?, ?)''', (session_id, parent, created.isoformat(), created.timestamp(), title, payload))
         except BaseException:
@@ -74,7 +96,7 @@ class SessionStore:
 
     def path(self, session_id: str) -> Path:
         directory = (self.root / session_id).resolve()
-        if directory.parent != self.root:
+        if directory.parent != self.root or (self.issuer and directory.name != session_id):
             raise FileNotFoundError(session_id)
         with self.database.connect() as connection:
             if connection.execute('SELECT 1 FROM sessions WHERE id=?', (session_id,)).fetchone() is None:
@@ -99,7 +121,17 @@ class SessionStore:
             result['title'] = row['title']
         return result
 
-    def list_summaries(self) -> list[dict]:
+    @staticmethod
+    def _owner(connection, session_id):
+        row = connection.execute("SELECT json_extract(metadata, '$.owner_id') FROM sessions WHERE id=?",
+                                 (session_id,)).fetchone()
+        return row[0] if row else None
+
+    def owns(self, session_id: str, owner_id: str) -> bool:
+        with self.database.connect() as connection:
+            return bool(owner_id) and self._owner(connection, session_id) == owner_id
+
+    def list_summaries(self, owner_id: str | None = None) -> list[dict]:
         """List the repairable projection; activitySeq is the last visible-output/outcome seq.
 
         Streaming deltas are batch-projected at durable event boundaries or recovery,
@@ -114,7 +146,8 @@ class SessionStore:
                 CASE WHEN json_type(metadata, '$.archived') = 'true'
                     AND json_type(metadata, '$.archivedAt') IN ('integer', 'real')
                     THEN json_extract(metadata, '$.archivedAt') END AS archivedAt
-                FROM sessions ORDER BY updated_at DESC''').fetchall()
+                FROM sessions WHERE (? IS NULL OR json_extract(metadata, '$.owner_id') = ?)
+                ORDER BY updated_at DESC''', (owner_id, owner_id)).fetchall()
         return [{**dict(row), 'empty': bool(row['empty']),
                  'pinned': bool(row['pinned']), 'archived': bool(row['archived'])} for row in rows]
 

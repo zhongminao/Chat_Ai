@@ -28,8 +28,9 @@ SKILLS_ROOT = Path(__file__).resolve().parents[2] / "skills"
 
 
 class ToolRouter:
-    def __init__(self, workspace, mcp: McpClient | None = None, delegate=None, watch=None, images: ImageStore | None = None, approval=None, registry=None, session_id=None, read_file_config=None, web_search_config=None, ask_user=None, *, storage_dir=None, skill_search_config=None, processes=None):
+    def __init__(self, workspace, mcp: McpClient | None = None, delegate=None, watch=None, images: ImageStore | None = None, approval=None, registry=None, session_id=None, read_file_config=None, web_search_config=None, ask_user=None, *, storage_dir=None, skill_search_config=None, processes=None, sandbox=None):
         self.workspace = workspace
+        self.sandbox = sandbox
         self.processes = processes if processes is not None else ProcessSessions(workspace)
         self.read_file_config = read_file_config or {}
         self.web_search_config = web_search_config or {}
@@ -45,7 +46,11 @@ class ToolRouter:
         self.submit = None
         self.images = images
         self.vision = False
-        self.schemas = deepcopy(TOOL_SCHEMAS + (mcp.schemas if mcp else []))
+        schemas = TOOL_SCHEMAS + (mcp.schemas if mcp else [])
+        if sandbox is not None:
+            from ..enterprise.runner import TOOL_NAMES
+            schemas = [schema for schema in schemas if schema['function']['name'] in TOOL_NAMES]
+        self.schemas = deepcopy(schemas)
         for schema in self.schemas:
             if schema["function"]["name"] == "read_file":
                 schema["function"]["parameters"]["properties"]["limit"]["default"] = self.read_file_config.get("limit", 50)
@@ -64,7 +69,8 @@ class ToolRouter:
                         "优先展示的条数。时效查询展示摘录，普通查询小于 10 时在预算内优先展示来源全文。"
                     )
         self.pending_tools: dict[str, tuple[str, dict, list[dict]]] = {}
-        self.schemas.append(ENABLE_MCP_SCHEMA)
+        if sandbox is None:
+            self.schemas.append(ENABLE_MCP_SCHEMA)
         if ask_user:
             self.schemas.append(deepcopy(ASK_USER_SCHEMA))
         if delegate:
@@ -128,6 +134,8 @@ class ToolRouter:
             context.cancellation.raise_if_cancelled()
         is_mcp = bool(self.mcp and name in self.mcp.tools)
         try:
+            if self.sandbox and name in {"bash", "write_stdin", "read_file", "write_file", "edit_file"}:
+                return self.sandbox.call(name, arguments, context)
             if name == "ask_user":
                 return json.dumps(self.ask_user(context=context, run_id=run_id, call_id=call_id, **arguments), ensure_ascii=False)
             if name in {"notify_agent", "agent_inbox", "read_agent_message", "inspect_agent"}:

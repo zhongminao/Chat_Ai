@@ -40,6 +40,7 @@ class AgentRuntime:
         steering,
         begin_submit,
         release_submit,
+        tool_workspace=None,
     ):
         self.state = state
         self.control = control
@@ -57,6 +58,7 @@ class AgentRuntime:
         self.tools.schemas.append(SUBMIT_SCHEMA)
 
         self.workspace = workspace
+        self.tool_workspace = tool_workspace or workspace
         self.log = log
         self.images = images
         self.files = FileStore(workspace.parent)
@@ -65,7 +67,7 @@ class AgentRuntime:
 
     def model_request_inputs(self, messages):
         return prepare_agent_request(self.state["model"], messages, self.tools.schemas,
-                                     template=self.system_template, workspace=self.workspace)
+                                     template=self.system_template, workspace=self.tool_workspace)
 
     def close(self) -> None:
         self.tools.processes.close()

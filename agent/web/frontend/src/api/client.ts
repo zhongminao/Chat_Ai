@@ -1,5 +1,5 @@
 import type { HistoryPage, ImageAsset, FileAsset, Model, ModelGroup, SessionSummary, WatchResult, BackgroundProcess } from './types';
-import type { AccessMode, ApprovalSnapshot, QuestionAnswer } from './types';
+import type { AccessMode, Account, AccountIdentity, AccountInvite, ApprovalSnapshot, QuestionAnswer } from './types';
 
 export class ApiError extends Error {
   constructor(message: string, public status: number) { super(message); }
@@ -24,7 +24,19 @@ const post = (body?: unknown): RequestInit => ({
   }),
 });
 
+// Authentication belongs to the same-origin proxy. Only user-initiated links follow its redirects.
+function accountRequest(signal?: AbortSignal): RequestInit {
+  const timeout = AbortSignal.timeout(15_000);
+  return { cache: 'no-store', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout };
+}
+
 export const api = {
+  account: (signal?: AbortSignal) => request<AccountIdentity>('/api/account', accountRequest(signal)),
+  accounts: (signal?: AbortSignal) => request<{ accounts: Account[] }>('/api/accounts', accountRequest(signal)),
+  inviteAccount: ({ subject, name, role }: AccountInvite) =>
+    request<Account>('/api/accounts', { ...post({ subject, name, role }), ...accountRequest() }),
+  setAccountActive: (id: string, active: boolean) => request<Account>(`/api/accounts/${encodeURIComponent(id)}`,
+    { ...post({ active }), ...accountRequest(), method: 'PATCH' }),
   answerQuestion: (id: string, question: string, answer: QuestionAnswer) => request<{ accepted: boolean; answer: QuestionAnswer }>(
     `${sessionPath(id)}/questions/${encodeURIComponent(question)}/answer`, post(answer)),
   approvals: (id: string, signal?: AbortSignal) => request<ApprovalSnapshot>(`${sessionPath(id)}/approvals`, { signal }),

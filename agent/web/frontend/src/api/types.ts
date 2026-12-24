@@ -1,3 +1,9 @@
+export type AccountRole = 'admin' | 'member';
+export type EnterpriseIdentity = { mode: 'enterprise'; id: string; name: string; role: AccountRole; execution_enabled?: boolean };
+export type AccountIdentity = { mode: 'local' } | EnterpriseIdentity;
+export type Account = Omit<EnterpriseIdentity, 'mode' | 'execution_enabled'> & { active: boolean };
+export type AccountInvite = { subject: string; name: string; role: AccountRole };
+
 export interface SessionSummary {
   id: string;
   title: string;

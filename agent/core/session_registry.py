@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .monitor import Monitor
 from .session_runtime import SessionBusy, SessionRuntime
+from ..enterprise.accounts import Accounts
 from ..storage.session import SessionStore
 from ..storage.agent_to_agent_mailbox import AgentToAgentMailbox
 from ..storage import reports
@@ -18,11 +19,17 @@ class SessionRegistry:
     def __init__(self, config=None):
         self.config = config or load()
         self.catalog = ModelCatalog(self.config.providers_file)
-        self.store = SessionStore(self.config.storage_dir)
+        enterprise = self.config.enterprise
+        self.store = SessionStore(self.config.storage_dir, issuer=enterprise.issuer if enterprise else None)
+        self.accounts = Accounts(self.store.database, enterprise) if enterprise else None
         self.mailbox = AgentToAgentMailbox(self.store.database)
         self.items: dict[str, SessionRuntime] = {}
         self.monitors: dict[str, Monitor] = {}
         self.lock = threading.RLock()
+
+    @property
+    def execution_enabled(self):
+        return not self.config.enterprise or self.config.enterprise.sandbox is not None
 
     def get(self, session_id: str) -> SessionRuntime:
         with self.lock:
@@ -73,6 +80,8 @@ class SessionRegistry:
                 "events_path": str(session.events.path.resolve())}
 
     def delegate(self, parent_id: str, user_prompt: str) -> str:
+        if self.store.issuer:
+            raise RuntimeError('Isolated execution is not available in this pilot')
         if not isinstance(user_prompt, str) or not user_prompt.strip():
             raise ValueError("user_prompt must be non-empty text")
         parent = self.get(parent_id)
@@ -187,6 +196,14 @@ class SessionRegistry:
             self.store.path(session_id)
             rt = self.items.get(session_id)
         return bool(rt and rt.processes.terminate(process_id))
+
+    def revoke_account(self, owner_id):
+        with self.lock:
+            runtimes = [rt for rt in self.items.values() if rt.meta.get('owner_id') == owner_id]
+        for rt in runtimes:
+            rt.stop()
+            if rt.sandbox:
+                rt.sandbox.close()
 
     def close_processes(self):
         with self.lock:
