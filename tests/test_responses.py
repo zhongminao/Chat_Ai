@@ -215,6 +215,7 @@ class StreamingTests(unittest.TestCase):
         ]
         client = Client(events)
         with_iter = stream(client, MODEL, [], TOOLS, PROVIDER)
+        self.assertEqual([next(with_iter) for _ in range(5)], [ModelChunk(parameter_progress=True)] * 5)
         self.assertEqual(next(with_iter), ModelChunk(content="working"))
         chunks = list(with_iter)
         self.assertEqual([chunk.finish_reason for chunk in chunks], ["tool_calls"])

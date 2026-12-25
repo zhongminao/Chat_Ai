@@ -16,6 +16,8 @@ from oauthlib.oauth2 import OAuth2Error, WebApplicationClient
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse, RedirectResponse
 
+from agent.enterprise.accounts import Guest
+
 from .provider import CALLBACK, InvalidOIDC, Metadata, Provider
 
 
@@ -23,6 +25,10 @@ START = '/oauth2/start'
 SIGN_OUT = '/oauth2/sign_out'
 FLOW_COOKIE = '__Host-chat-ai-oidc-flow'
 SESSION_COOKIE = '__Host-chat-ai-oidc-session'
+GUEST_COOKIE = '__Host-chat-ai-guest'
+GUEST_SECONDS = 3600
+GUEST_LIMIT = 256
+GUEST_MAX_BODY = 16384
 FLOW_SECONDS = 300
 SESSION_SECONDS = 3600
 FLOW_LIMIT = 1024
@@ -81,6 +87,7 @@ class OIDCIngress:
         self.client_factory = client_factory or new_http_client
         self.flows: dict[str, Flow] = {}
         self.sessions: dict[str, Session] = {}
+        self.guests = {} if getattr(settings, 'guests', False) else None
         self._discovery = None
         self._discovery_until = 0
         self._discovery_lock = asyncio.Lock()
@@ -146,6 +153,7 @@ class OIDCIngress:
                 self.sessions[session_key] = Session(subject, now + lifetime)
                 response = RedirectResponse('/', 303, headers=CONTROL_HEADERS)
                 set_cookie(response, SESSION_COOKIE, session_key, lifetime)
+                self.clear_guest(request, response)
         except (httpx.HTTPError, httpx.InvalidURL, jwt.PyJWTError, OAuth2Error, TimeoutError, ValueError, TypeError, OverflowError):
             # Never expose provider errors: they may contain token claims or credentials.
             response = PlainTextResponse('Sign-in failed; return to / and try again', 401, headers=CONTROL_HEADERS)
@@ -154,12 +162,19 @@ class OIDCIngress:
         set_cookie(response, FLOW_COOKIE)
         return response
 
+    def clear_guest(self, request, response):
+        if self.guests is not None:
+            if guest := self.guests.pop(cookie(request, GUEST_COOKIE), None):
+                guest.deadline = 0
+            set_cookie(response, GUEST_COOKIE)
+
     def sign_out(self, request):
         self.flows.pop(cookie(request, FLOW_COOKIE), None)
         self.sessions.pop(cookie(request, SESSION_COOKIE), None)
         response = RedirectResponse('/', 303, headers={**CONTROL_HEADERS, 'Clear-Site-Data': '"storage"'})
         set_cookie(response, FLOW_COOKIE)
         set_cookie(response, SESSION_COOKIE)
+        self.clear_guest(request, response)
         return response
 
     def local_navigation(self, request):
@@ -212,6 +227,35 @@ class OIDCIngress:
         if session:
             headers.extend(((b'x-chat-ai-proxy-secret', self.secret),
                             (b'x-chat-ai-oidc-subject', session.subject.encode('ascii'))))
+        guest_cookie = []
+        if not session and self.guests is not None and path.startswith('/api/') and self.local_navigation(request):
+            now = monotonic()
+            prune(self.guests, now)
+            guest = self.guests.get(cookie(request, GUEST_COOKIE))
+            if guest is None and path == '/api/account' and request.method == 'GET':
+                if len(self.guests) >= GUEST_LIMIT:
+                    response = PlainTextResponse('Guest capacity reached; try again later', 503, headers=CONTROL_HEADERS)
+                    await response(scope, receive, send)
+                    return
+                guest_key = token_urlsafe(32)
+                guest = self.guests[guest_key] = Guest('guest:' + token_urlsafe(18), now + GUEST_SECONDS)
+                response = PlainTextResponse('')
+                set_cookie(response, GUEST_COOKIE, guest_key, GUEST_SECONDS)
+                guest_cookie = [pair for pair in response.raw_headers if pair[0] == b'set-cookie']
+            if guest:
+                if request.method in {'POST', 'PATCH'}:
+                    size = request.headers.getlist('content-length')
+                    if any(key in path.split('/') for key in ('files', 'images', 'workspace')):
+                        await PlainTextResponse('Not available to guests', 403, headers=CONTROL_HEADERS)(scope, receive, send)
+                        return
+                    if size and (len(size) != 1 or not size[0].isascii() or not size[0].isdecimal()
+                                 or len(size[0]) > 5 or int(size[0]) > GUEST_MAX_BODY):
+                        await PlainTextResponse('Guest request too large', 413, headers=CONTROL_HEADERS)(scope, receive, send)
+                        return
+                    if 'transfer-encoding' in request.headers or (not size and path != '/api/sessions'):
+                        await PlainTextResponse('Content-Length required', 411, headers=CONTROL_HEADERS)(scope, receive, send)
+                        return
+                scope = {**scope, 'state': {**scope.get('state', {}), 'enterprise_guest': guest}}
         # Wrap send only; do not buffer SSE, uploads or downloads. Stop future SSE frames if this
         # exact browser session expires or is signed out; the backend independently checks allowlist status.
         stream = False
@@ -224,7 +268,7 @@ class OIDCIngress:
                     if path == '/api' or path.startswith('/api/'):
                         message = {**message, 'headers': [
                             (k, v) for k, v in outgoing if k.lower() != b'cache-control'
-                        ] + [(b'cache-control', b'no-store')]}
+                        ] + [(b'cache-control', b'no-store')] + guest_cookie}
                 elif stream and session and self.live_session(key) is not session:
                     await send({'type': 'http.response.body', 'body': b'', 'more_body': False})
                     stream_scope.cancel()

@@ -7,10 +7,12 @@ import { MessageOutbox, newMessageId, type OutboxEntry } from './messageOutbox';
 import { useSessionReadState } from '../sessions/useSessionReadState';
 
 export const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
+const historyFailure = (error: unknown) => error instanceof DOMException && error.name === 'TimeoutError'
+  ? '读取会话历史超时，请重试' : errorMessage(error);
 const terminal = new Set(['turn.completed', 'turn.cancelled', 'turn.failed']);
 const activityEvents = new Set([...terminal, 'message.delta', 'report.submitted']);
 
-type Pending = 'stop' | 'model' | null;
+type Pending = 'stop' | 'model' | 'resume' | null;
 export type GuidanceAction = 'withdraw' | 'edit' | 'urgent';
 interface SessionView {
   view: Conversation;
@@ -25,6 +27,7 @@ interface SessionView {
   historyError: string | null;
   pending: Pending;
   stopRequested: boolean;
+  resumeRequested: number | null;
   guidanceActions: Map<string, { action: GuidanceAction; confirmed: boolean }>;
 }
 
@@ -45,6 +48,7 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
   const confirmed = Object.fromEntries([...views.current].map(([key, item]) => [key, item.confirmed]));
   const apply = (item: SessionView, action: Action) => {
     item.view = conversationReducer(item.view, action);
+    if (item.resumeRequested !== item.view.recoverable?.seq) item.resumeRequested = null;
     if (item.view.ready) {
       item.confirmed = item.view.seq;
       for (const [id, operation] of item.guidanceActions) {
@@ -60,7 +64,7 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
     const item: SessionView = {
       view: emptyConversation(), confirmed: 0, activity: 0, connected: false, initialized: false,
       controller: new AbortController(), failed: false, loadingMore: false, historyError: null,
-      pending: null, stopRequested: false, guidanceActions: new Map(),
+      pending: null, stopRequested: false, resumeRequested: null, guidanceActions: new Map(),
       target: {
         cursor: () => item.view.seq,
         initialize: session => {
@@ -93,7 +97,7 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
           for (const event of events) {
             if (activityEvents.has(event.type)) item.activity = event.seq;
             if (terminal.has(event.type)) item.stopRequested = false;
-            if (terminal.has(event.type) || event.type === 'turn.started' || event.type === 'agent.created') refresh = true;
+            if (terminal.has(event.type) || event.type === 'turn.started' || event.type === 'turn.resumed' || event.type === 'agent.created') refresh = true;
           }
           apply(item, { type: 'events', events });
           outbox.reconcile(key, events, item.view.seq);
@@ -111,7 +115,7 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
       item.initialized = true; render();
     }).catch(error => {
       if (signal.aborted) return;
-      item.historyError = errorMessage(error);
+      item.historyError = historyFailure(error);
       item.target.error(item.historyError);
     });
     return item;
@@ -147,7 +151,8 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
       if (unread || (item?.activity ?? 0) > (readThrough[session.id] ?? activity)) keep.add(session.id);
       // A background session stays subscribed through its terminal event,
       // even if the last polled summary still shows the preceding turn.
-      if (session.busy || item?.view.busy || outbox.entries(session.id).some(message => !message.retry && !message.rejected) || (unread && activity > (item?.confirmed ?? 0))) {
+      if (session.busy || item?.view.busy || item?.pending === 'resume' || item?.resumeRequested != null ||
+          outbox.entries(session.id).some(message => !message.retry && !message.rejected) || (unread && activity > (item?.confirmed ?? 0))) {
         wanted.add(session.id); keep.add(session.id);
       }
     }
@@ -183,7 +188,7 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
       apply(entry, { type: 'history', page, older: true });
       outbox.reconcile(id, page.events, entry.view.seq);
     } catch (error) {
-      if (!signal.aborted) entry.historyError = errorMessage(error);
+      if (!signal.aborted) entry.historyError = historyFailure(error);
     } finally {
       if (!signal.aborted) { entry.loadingMore = false; render(); }
     }
@@ -192,14 +197,16 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
   async function command(kind: NonNullable<Pending>, operation: (session: string) => Promise<unknown>): Promise<boolean> {
     if (!id || !entry || entry.pending) return false;
     const current = () => views.current.get(id) === entry;
+    const failureSeq = entry.view.recoverable?.seq;
     entry.pending = kind;
     if (kind === 'stop') entry.stopRequested = true;
-    apply(entry, { type: 'error', error: null });
+    if (kind === 'resume') render();
+    else apply(entry, { type: 'error', error: null });
     try {
       await operation(id);
       return current() && selected.current === id;
     } catch (error) {
-      if (current()) {
+      if (current() && (kind !== 'resume' || entry.view.recoverable?.seq === failureSeq)) {
         if (kind === 'stop') entry.stopRequested = false;
         apply(entry, { type: 'error', error: errorMessage(error) });
       }
@@ -207,6 +214,17 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
     } finally {
       if (current()) { entry.pending = null; render(); }
     }
+  }
+
+  async function resume() {
+    const failure = entry?.view.recoverable;
+    if (!entry || !failure || !ready || entry.view.busy || entry.resumeRequested !== null) return false;
+    return command('resume', async session => {
+      const { accepted } = await api.resume(session, failure.runId, failure.seq);
+      if (!accepted) throw new Error('未能继续本轮，请重试');
+      // The journal takes precedence if replay already reached turn.resumed or a later failure.
+      if (entry.view.recoverable?.seq === failure.seq) entry.resumeRequested = failure.seq;
+    });
   }
 
   async function postMessage(session: string, message: OutboxEntry) {
@@ -277,9 +295,10 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
 
   return {
     ...displayed, ready, connected: Boolean(entry?.connected), connectionFailed: Boolean(entry?.failed), confirmed, readThrough,
-    loadMore, loadingMore: entry?.loadingMore ?? false, historyError: entry?.historyError ?? null,
+    historyLoaded: Boolean(entry?.initialized), loadMore, loadingMore: entry?.loadingMore ?? false, historyError: entry?.historyError ?? null,
     retryHistory: () => { if (id) retry(id); },
-    pending: entry?.pending ?? (displayed.busy && entry?.stopRequested ? 'stop' : null),
+    pending: entry?.pending ?? (entry?.resumeRequested != null ? 'resume' : displayed.busy && entry?.stopRequested ? 'stop' : null),
+    resume,
     outbox: id ? outbox.entries(id).filter(message => !message.runId) : [],
     guidanceOutbox: id ? outbox.entries(id).filter(message => message.runId) : [],
     hasOutbox: (sessionId: string) => outbox.entries(sessionId).length > 0,

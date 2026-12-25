@@ -28,7 +28,7 @@ class SessionRegistry:
         self.lock = threading.RLock()
 
     @property
-    def execution_enabled(self):
+    def tools_enabled(self):
         return not self.config.enterprise or self.config.enterprise.sandbox is not None
 
     def get(self, session_id: str) -> SessionRuntime:
@@ -162,7 +162,7 @@ class SessionRegistry:
             for target in targets:
                 self._mailbox_resource(target)
         if token:
-            token.cancel()
+            token.cancel("parent_correction")
         return result
 
     def mailbox_list(self, session_id: str, unread_only: bool = False) -> list[dict]:

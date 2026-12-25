@@ -22,6 +22,7 @@ from ...model.context_summary import summarize_context
 from ...model.openai_compatible import stream
 from ...model.responses import stream as responses_stream
 from ...model.stream_guard import ModelStreamGuard
+from ...model.protocol import ModelStreamInterrupted
 from ...model.tokens import count_request_tokens
 from ...tools.result import model_tool_text, normalize_result
 from ...tools.schema import ToolCall, ToolCallAssembler
@@ -32,8 +33,25 @@ if TYPE_CHECKING:
 
 
 class TurnState(TypedDict):
-    prompt: str | UserInput
+    prompt: NotRequired[str | UserInput]
     calls: NotRequired[list[ToolCall]]
+    stream_recovery_used: NotRequired[bool]
+    recovering: NotRequired[bool]
+    restrict_tools: NotRequired[bool]
+    dispatched_tools: NotRequired[bool]
+
+
+@dataclass(frozen=True)
+class TurnContinuation:
+    run_id: str
+    round: int
+    dispatched_tools: bool
+
+
+class TurnStreamInterrupted(RuntimeError):
+    def __init__(self, continuation: TurnContinuation):
+        super().__init__("模型连接中断，恢复未成功。")
+        self.continuation = continuation
 
 
 @dataclass(frozen=True)
@@ -46,6 +64,8 @@ def prepare_turn(state: TurnState, runtime: Runtime[TurnContext]) -> None:
     agent, context = runtime.context.agent, runtime.context.execution
     run_id = transitions.execution(agent.state)["id"]
     context.cancellation.raise_if_cancelled()
+    if "prompt" not in state:
+        return  # Same turn; its input and prior tool results are already journaled.
     value = agent.prepare_input(state["prompt"])
     assets = [agent.images.get(image) for image in value.images]
     current_time = datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds")
@@ -64,7 +84,7 @@ def prepare_turn(state: TurnState, runtime: Runtime[TurnContext]) -> None:
 
 @contextmanager
 def _step_context(agent, context, step):
-    remove = context.cancellation.add_callback(step.token.cancel)
+    remove = context.cancellation.add_callback(lambda: step.token.cancel("stop"))
     try:
         yield replace(context, cancellation=step.token, turn_cancellation=context.cancellation)
     finally:
@@ -72,42 +92,68 @@ def _step_context(agent, context, step):
         remove()
 
 
-def model_round(_state: TurnState, runtime: Runtime[TurnContext]) -> Command[Literal["model_round", "tool_batch", "finalize"]]:
+def model_round(state: TurnState, runtime: Runtime[TurnContext]) -> Command[Literal["model_round", "tool_batch", "finalize"]]:
     agent, context = runtime.context.agent, runtime.context.execution
     execution = transitions.execution(agent.state)
     run_id = execution["id"]
-    round_no = execution["round"] + (execution["phase"] != "model")
+    recovering = state.get("recovering", False)
+    round_no = execution["round"] + (not recovering and execution["phase"] != "model")
     context.cancellation.raise_if_cancelled()
     if round_no >= agent.max_rounds:
         raise RuntimeError("maximum model rounds reached")
     agent.apply(transitions.start_round(agent.state, round_no))
     with _step_context(agent, context, agent.control.start_step("model")) as step_context:
         try:
-            return _run_model(agent, step_context, run_id, round_no)
-        except RunCancelled:
+            return _run_model(agent, step_context, run_id, round_no, recovering=recovering,
+                              restrict_tools=state.get("restrict_tools", False))
+        except (RunCancelled, ModelStreamInterrupted) as exc:
             with agent.steering.lock:
-                if _turn_stopped(agent, context) or not step_context.cancellation.is_cancelled():
+                _require_running_step(agent, context)
+                if step_context.cancellation.is_cancelled():
+                    _interrupt_model(agent, run_id, round_no, step_context.cancellation.reason)
+                    return Command(update={"recovering": False}, goto="model_round")
+                if isinstance(exc, RunCancelled):
                     raise
-                # Keep streamed text, but never turn partial arguments into calls.
-                answer = transitions.execution(agent.state)["answer"]
-                if answer:
-                    agent.apply(message_updates.complete_model(agent.state, answer, []))
-                else:
-                    agent.apply(transitions.update_execution(agent.state, phase="done"))
-                agent.log.append("model.interrupted", runId=run_id, round=round_no, answer=answer)
-            return Command(goto="model_round")
+                _interrupt_model(agent, run_id, round_no, "stream_interrupted")
+                dispatched_tools = state.get("dispatched_tools", False)
+                if not state.get("stream_recovery_used", False):
+                    return Command(update={"stream_recovery_used": True, "recovering": True,
+                                           "restrict_tools": dispatched_tools}, goto="model_round")
+                agent.steering.close()
+                raise TurnStreamInterrupted(TurnContinuation(run_id, round_no, dispatched_tools)) from None
+        except Exception:
+            with agent.steering.lock:
+                _require_running_step(agent, context)
+                current = transitions.execution(agent.state)
+                if current["phase"] == "model" and current["answer"]:
+                    _interrupt_model(agent, run_id, round_no, "stream_error")
+            raise
 
 
-def _run_model(agent, context, run_id, round_no):
+def _interrupt_model(agent, run_id, round_no, reason):
+    # Persist visible text, not partially assembled tool calls.
+    answer = transitions.execution(agent.state)["answer"]
+    if answer:
+        agent.apply(message_updates.complete_model(agent.state, answer, []))
+    else:
+        agent.apply(transitions.update_execution(agent.state, phase="done"))
+    agent.log.append("model.interrupted", runId=run_id, round=round_no, answer=answer, reason=reason)
+
+
+def _run_model(agent, context, run_id, round_no, *, recovering=False, restrict_tools=False):
     _deliver_inputs(agent, context)
     model = agent.state["model"]
     client, provider = agent.catalog.get_binding(ModelTarget(**model))
     vision = agent.catalog.supports_vision(model)
     protocol = agent.catalog.protocol(model)
     agent.tools.vision = vision
-    _compact(agent, client, provider, vision, context)
-    if _deliver_inputs(agent, context):
-        _compact(agent, client, provider, vision, context)
+    if not recovering:
+        try:
+            _compact(agent, client, provider, vision, context)
+            if _deliver_inputs(agent, context):
+                _compact(agent, client, provider, vision, context)
+        except ModelStreamInterrupted as exc:
+            raise RuntimeError("上下文整理时模型连接中断，未保存不完整的摘要。") from exc
     assembler = ToolCallAssembler()
     stream_guard = ModelStreamGuard()
     text_buffer = TextBuffer()
@@ -119,10 +165,26 @@ def _run_model(agent, context, run_id, round_no):
     agent.steering.acknowledge_corrections()
     with agent.steering.lock:
         _require_running_step(agent, context)
-        agent.log.append("model.started", runId=run_id, round=round_no)
         messages, tools = agent.model_request_inputs(agent.state["messages"])
+        if recovering:
+            notice = ("The previous model stream disconnected. Continue this turn from the existing "
+                      "request and results. Preserve any already displayed answer; do not repeat it. "
+                      "Any unfinished tool calls from the disconnected stream were discarded.")
+            if restrict_tools:
+                notice += (" Tools were already dispatched in this turn. Do not repeat those operations. "
+                           "If more operations are necessary, explain and ask the user to confirm in a new turn.")
+            messages = [*messages, {"role": "system", "content": notice}]
+        if restrict_tools:
+            # Child reporting is not a replay of an operating tool.
+            tools = [tool for tool in tools if agent.state["role"] == "child"
+                     and tool["function"]["name"] == "submit"]
+        if recovering:
+            agent.log.append("model.recovering", runId=run_id, round=round_no)
+        agent.log.append("model.started", runId=run_id, round=round_no)
     stream_request = responses_stream if protocol == "responses" else stream
-    media = {"files": agent.files, "read_videos": agent.catalog.supports_video(model)} if protocol == "responses" else {}
+    media = ({"files": agent.files, "read_videos": agent.catalog.supports_video(model)}
+             if protocol == "responses" else {})
+    last_progress = float("-inf")
     with closing(stream_request(
         client,
         model["name"],
@@ -163,6 +225,15 @@ def _run_model(agent, context, run_id, round_no):
                     delta=delta.as_dict(),
                 )
 
+            # Empty/whitespace frames, role metadata, identifiers and usage do
+            # not prove that the model is still generating meaningful output.
+            if (chunk.content.strip() or chunk.reasoning.strip() or chunk.parameter_progress
+                    or any(delta.arguments.strip() for delta in chunk.tool_deltas)):
+                now = monotonic()
+                if now - last_progress >= 1:
+                    agent.log.append("model.progress", durable=False, runId=run_id, round=round_no)
+                    last_progress = now
+
             finish_reason = chunk.finish_reason or finish_reason
             usage = chunk.usage or usage
 
@@ -180,7 +251,12 @@ def _run_model(agent, context, run_id, round_no):
                 text=piece,
             )
 
-        calls = assembler.finish()
+        if assembler.calls and not tools:
+            raise RuntimeError("本次续接只生成回复，未执行额外工具。" if restrict_tools
+                               else "The model requested tools in a text-only conversation")
+        calls = assembler.finish(strict=True)
+        if restrict_tools and any(call.name != "submit" for call in calls):
+            raise RuntimeError("本次续接只生成回复，未执行额外工具。")
         full_answer = transitions.execution(agent.state)["answer"]
         tool_reasoning = "".join(reasoning) if calls else ""
         agent.apply(message_updates.complete_model(agent.state, full_answer, calls, tool_reasoning))
@@ -195,13 +271,14 @@ def _run_model(agent, context, run_id, round_no):
         )
 
         agent.control.pending_tools(calls)
-        return Command(update={"calls": calls}, goto="tool_batch" if calls else "finalize")
+        return Command(update={"calls": calls, "recovering": False}, goto="tool_batch" if calls else "finalize")
 
 
 def tool_batch(state: TurnState, runtime: Runtime[TurnContext]) -> Command[Literal["model_round", "finalize"]]:
     agent, context = runtime.context.agent, runtime.context.execution
     run_id = transitions.execution(agent.state)["id"]
     calls = state["calls"]
+    dispatched = state.get("dispatched_tools", False)
     for index, call in enumerate(calls):
         # Share admission with stop and send; neither can race past this boundary.
         with agent.steering.lock:
@@ -217,6 +294,7 @@ def tool_batch(state: TurnState, runtime: Runtime[TurnContext]) -> Command[Liter
             break
         try:
             with _step_context(agent, context, step) as tool_context:
+                dispatched = True
                 _run_tool(agent, tool_context, run_id, call)
         except RunCancelled:
             if _turn_stopped(agent, context) or not step.token.is_cancelled():
@@ -235,10 +313,10 @@ def tool_batch(state: TurnState, runtime: Runtime[TurnContext]) -> Command[Liter
     for alias, url in agent.tools.commit_pending_tools():
         agent.log.append("mcp.enabled", runId=run_id, alias=alias, url=url)
     next_node = "model_round" if transitions.after_tools(agent.state) == "model" else "finalize"
-    return Command(update={"calls": []}, goto=next_node)
+    return Command(update={"calls": [], "dispatched_tools": dispatched}, goto=next_node)
 
 
-def finalize(_state: TurnState, runtime: Runtime[TurnContext]) -> Command[Literal["model_round", "__end__"]]:
+def finalize(state: TurnState, runtime: Runtime[TurnContext]) -> Command[Literal["model_round", "__end__"]]:
     agent, context = runtime.context.agent, runtime.context.execution
     execution = transitions.execution(agent.state)
     report = execution["report"]
@@ -250,13 +328,13 @@ def finalize(_state: TurnState, runtime: Runtime[TurnContext]) -> Command[Litera
         if agent.begin_submit(context):
             return Command(goto="model_round")
         decision = completion.decide(agent.state, agent.max_rounds)
-        if decision == "remind":
+        if decision == "remind" and not state.get("restrict_tools"):
             agent.release_submit()
             context.cancellation.raise_if_cancelled()
             agent.apply(message_updates.remind_completion(agent.state, completion.REMINDER))
             agent.log.append("completion.reminded", runId=execution["id"], content=completion.REMINDER)
             return Command(goto="model_round")
-        if decision == "fail":
+        if decision != "end":
             raise RuntimeError(completion.MISSING_SUBMIT)
         answer = execution["answer"]
 
@@ -282,7 +360,9 @@ def _run_tool(agent, context, run_id, call):
     output = normalize_result(
         "[tool skipped] Report already submitted."
         if transitions.after_tools(agent.state) == "submit"
-        else agent.tools.call(call.name, call.arguments, context, run_id=run_id, call_id=call.id)
+        else agent.tools.call(call.name, call.arguments, context, run_id=run_id, call_id=call.id,
+                             on_start=lambda: agent.log.append("tool.started", durable=False, runId=run_id,
+                                                               tool=call.name, callId=call.id, round=round_no))
     )
     result = spill_tool_output(
         output.text, preview=output.preview, sections=output.sections, detail_limit=output.detail_limit,

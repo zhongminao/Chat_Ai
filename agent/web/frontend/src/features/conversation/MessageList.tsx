@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { Item, ToolItem } from '../../state/conversation';
 import { Icon } from '../../ui/Icon';
-import { MessageContent } from './MessageContent';
+import { MessageContent, UserMessageContent } from './MessageContent';
 import { ExecutionSteps } from './ExecutionSteps';
 import { QuestionCard } from './QuestionCard';
 import { ReportCard } from './ReportCard';
@@ -14,9 +14,9 @@ import type { DisclosureState } from './toolPresentation';
 
 const NEAR_BOTTOM_PX = 72;
 
-export function MessageList({ footer, items, busy, loading, assistantId, sessionId, images, waitingCallIds = [], hasMore = false, loadingMore = false, historyError = null, onLoadMore, revision = 0, historyOnly = false, canAnswer = true, outbox = [], onRetry }: {
-  footer?: ReactNode; historyOnly?: boolean; canAnswer?: boolean; outbox?: OutboxEntry[]; onRetry?: (id: string) => void;
-  items: Item[]; busy: boolean; loading: boolean; assistantId: string | null;
+export function MessageList({ footer, items, busy, loading, modelStatus = null, assistantId, sessionId, images, waitingCallIds = [], hasMore = false, loadingMore = false, historyError = null, onLoadMore, revision = 0, canAnswer = true, outbox = [], onRetry }: {
+  footer?: ReactNode; canAnswer?: boolean; outbox?: OutboxEntry[]; onRetry?: (id: string) => void;
+  items: Item[]; busy: boolean; loading: boolean; modelStatus?: string | null; assistantId: string | null;
   sessionId: string | null; images: ImageAsset[];
   waitingCallIds?: string[]; hasMore?: boolean; loadingMore?: boolean; historyError?: string | null;
   onLoadMore?: () => void; revision?: number;
@@ -62,8 +62,10 @@ export function MessageList({ footer, items, busy, loading, assistantId, session
   const pendingGuidance = items.findIndex(item => item.kind === 'text' && item.guidance === 'queued');
   const progressIndex = pendingGuidance < 0 ? items.length : pendingGuidance;
   const questioning = items.some(item => item.kind === 'question' && item.status === 'pending');
-  const progress = busy && !compacting && !questioning
-    ? <div className="run-indicator" role="status"><span className="loading-dot" />{waitingCallIds.length ? '等待审批…' : '正在执行…'}</div> : null;
+  const runningTool = items.some(item => item.kind === 'tool' && item.status === 'running');
+  const progressLabel = modelStatus ?? (waitingCallIds.length ? '等待审批…' : runningTool ? '正在执行工具…' : '正在处理…');
+  const progress = busy && (modelStatus || (!compacting && !questioning))
+    ? <div className="run-indicator" role="status"><span className="loading-dot" />{progressLabel}</div> : null;
   useEffect(() => {
     const content = contentBox.current;
     if (!content) return;
@@ -119,7 +121,7 @@ export function MessageList({ footer, items, busy, loading, assistantId, session
         aria-label={item.role === 'user' ? '你的消息' : '助手回复'}>
         {sessionId && item.images?.length ? <MessageImages ids={item.images} assets={images} sessionId={sessionId} /> : null}
         {sessionId && videos.length > 0 && <MessageVideos videos={videos} sessionId={sessionId} />}
-        {content && <MessageContent content={content} role={item.role} sessionId={sessionId} streaming={busy && !loading && item.id === assistantId} />}
+        {content && <MessageContent content={content} role={item.role} sessionId={sessionId} onExpand={pauseFollowing} streaming={busy && !loading && item.id === assistantId} />}
       </article>;
     }
     if (index > 0 && source[index - 1].kind === 'tool') return null;
@@ -153,8 +155,8 @@ export function MessageList({ footer, items, busy, loading, assistantId, session
           </div>}
           {loading && !hasItems ? <div className="empty-state"><span className="loading-dot" />加载会话…</div>
             : !hasItems ? <div className="empty-state"><div className="welcome-mark"><Icon name="chat" size={26} /></div>
-              <h1>{historyOnly ? '暂无会话消息' : '开始一段对话'}</h1>
-              <p>{historyOnly ? '可从会话列表打开已有会话。' : '发送消息，与 agent 一起处理任务。'}</p></div>
+              <h1>{sessionId ? '暂无会话消息' : '开始一段对话'}</h1>
+              {progress ?? <p>发送消息，开始对话。</p>}</div>
             : <div className="message-list">{items.map((item, index) => <Fragment key={item.id}>
               {index === progressIndex && progress}
               {item.kind === 'report'
@@ -172,7 +174,7 @@ export function MessageList({ footer, items, busy, loading, assistantId, session
               {progressIndex === items.length && progress}
               {outbox.map(message => <article key={`user:${message.id}`} className="message user" aria-label="你的消息">
                 {sessionId && message.images.length > 0 && <MessageImages ids={message.images} assets={images} sessionId={sessionId} />}
-                <div className="message-content">{message.content || (message.files.length ? '附件' : '')}</div>
+                <UserMessageContent onExpand={pauseFollowing} content={message.content || (message.files.length ? '附件' : '')} />
                 {message.retry && <button type="button" className="icon-button message-retry" title="重试发送" aria-label="重试发送"
                   onClick={() => onRetry?.(message.id)}><Icon name="refresh" size={16} /></button>}
               </article>)}

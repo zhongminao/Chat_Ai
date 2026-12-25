@@ -42,8 +42,11 @@ class VideoWorkflowTests(unittest.TestCase):
             runtime.worker.join(5)
         self.registry.store.database.close()
 
-    def stream_responses(self, options, context):
+    def stream_responses(self, options, context, *, parse):
         self.requests.append(options)
+        yield from parse(self.response_frames())
+
+    def response_frames(self):
         if self.calls:
             self.calls -= 1
             call = {'type':'function_call', 'status':'completed', 'call_id':'call_read', 'id':'fc_read',
@@ -113,12 +116,12 @@ class VideoWorkflowTests(unittest.TestCase):
         entered, release = threading.Event(), threading.Event()
         original = self.stream_responses
 
-        def blocking(options, context):
+        def blocking(options, context, *, parse):
             if not entered.is_set():
                 entered.set()
                 while not release.wait(.01):
                     context.cancellation.raise_if_cancelled()
-            yield from original(options, context)
+            yield from original(options, context, parse=parse)
 
         with patch('agent.model.http_client.ModelHttpClient.stream_responses', side_effect=blocking):
             try:

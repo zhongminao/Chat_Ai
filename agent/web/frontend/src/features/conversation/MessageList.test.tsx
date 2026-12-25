@@ -138,6 +138,27 @@ describe('tool expansion', () => {
 
 
 describe('execution feedback', () => {
+  it.each(['tool_call.generating', 'tool_call.delta'] as const)('ignores legacy %s as progress and waits for actual tool dispatch', (type) => {
+    const seq = 1000 * 1e6;
+    const forming = conversationReducer(emptyConversation(), { type: 'events', events: [
+      { seq: 1, type: 'turn.started', prompt: 'start' },
+      { seq: 2, time: seq, type: 'model.started', round: 0 },
+      { seq: 3, time: seq * 2, type },
+    ] });
+    expect(forming.modelActivity).toEqual({ recovering: false, at: seq });
+    const pending = conversationReducer(forming, { type: 'events', events: [
+      { seq: 4, type: 'model.completed' }, { seq: 5, type: 'tool.requested', tool: 'bash', callId: 'one', arguments: {} },
+    ] });
+    const running = conversationReducer(pending, { type: 'events', events: [
+      { seq: 6, type: 'tool.started', tool: 'bash', callId: 'one' },
+    ] });
+    const view = (state: typeof pending, waitingCallIds: string[] = []) => renderToStaticMarkup(<MessageList
+      items={state.items} waitingCallIds={waitingCallIds} busy loading={false} assistantId={null} sessionId="test" images={[]} />);
+    expect(view(pending)).not.toContain('正在执行工具…');
+    expect(view(pending, ['one'])).toContain('等待审批…');
+    expect(view(running)).toContain('正在执行工具…');
+  });
+
   it('shows execution or approval text only while running', () => {
     for (const busy of [false, true]) {
       for (const waitingCallIds of [[], ['call-1']]) {
@@ -146,7 +167,7 @@ describe('execution feedback', () => {
           busy={busy} loading={false} assistantId={null} sessionId="test" images={[]}
           waitingCallIds={waitingCallIds} />);
         expect(html.includes('run-indicator')).toBe(busy);
-        if (busy) expect(html).toContain(waitingCallIds.length ? '等待审批…' : '正在执行…');
+        if (busy) expect(html).toContain(waitingCallIds.length ? '等待审批…' : '正在处理…');
       }
     }
   });
@@ -166,7 +187,7 @@ it.each([false, true])('groups tools around a historical reasoning event (report
   expect(html).not.toContain('historical reasoning');
   expect(html.match(/class="execution-steps"/g)).toHaveLength(1);
   expect(html.match(/class="tool-card"/g)).toHaveLength(2);
-  if (!inReport) expect(html).toContain('正在执行…');
+  if (!inReport) expect(html).toContain('正在处理…');
 });
 
 
@@ -214,4 +235,19 @@ it('renders existing and live video attachments by their session IDs without exp
     expect(html).not.toContain(`/disk/attachments/${guidanceVideo}`);
     expect(html).not.toContain('<video'); // Do not start loading media until the card approaches the viewport.
   }
+});
+
+
+describe('long user messages', () => {
+  it('shows a bounded preview for pastes but leaves short messages unchanged', () => {
+    const long = '示例'.repeat(400) + 'tail-marker';
+    const html = renderToStaticMarkup(<MessageList items={[
+      { id: 'long', kind: 'text', role: 'user', content: long },
+      { id: 'short', kind: 'text', role: 'user', content: 'short-user' },
+    ]} busy={false} loading={false} assistantId={null} sessionId="test" images={[]} />);
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain('展开全文');
+    expect(html).toContain('short-user');
+    expect(html).not.toContain('tail-marker');
+  });
 });

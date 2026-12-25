@@ -40,6 +40,7 @@ class EnterpriseAccessTests(TestCase):
         module = importlib.util.module_from_spec(spec)
         with patch('agent.core.session_registry.SessionRegistry', return_value=self.registry):
             spec.loader.exec_module(module)
+        self.web = module
         self.app = module.app
         with patch.object(module, 'refresh_catalog') as discovery:
             self.client = self.enterContext(TestClient(self.app))
@@ -54,6 +55,39 @@ class EnterpriseAccessTests(TestCase):
         self.a = self.client.post('/api/sessions', json={'owner_id': self.bob_account}, headers=self.alice).json()['id']
         self.b = self.client.post('/api/sessions', headers=self.bob).json()['id']
 
+    def test_archive_search_only_matches_the_current_accounts_archived_conversations(self):
+        store = self.registry.store
+        mine = store.open(self.a).events
+        mine.append('turn.started', prompt='My Prompt')
+        mine.append('model.started')
+        mine.append('message.delta', text='月球')
+        mine.append('message.delta', text='基地')
+        mine.append('model.completed', reasoning_content='Hidden thought')
+        mine.append('turn.completed', answer='Displayed answer')
+        other = store.open(self.b).events
+        other.append('turn.started', prompt='Bob private phrase')
+        other.append('turn.completed', answer='月球基地')
+        store.update(self.a, title='Visible TITLE', archived=True)
+        store.update(self.b, archived=True)
+        active = self.registry.create(owner_id=store.metadata(self.a)['owner_id']).session
+        active.events.append('turn.started', prompt='月球基地 elsewhere')
+        active.events.append('turn.completed', answer='Title')
+
+        def search(actor, query):
+            response = self.client.post('/api/archives/search', headers=actor, json={'query': query})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers['cache-control'], 'no-store')
+            return response.json()['ids']
+
+        for query in ('  TITLE  ', '月球基地', 'My prompt', 'displayed answer'):
+            self.assertEqual(search(self.alice, query), [self.a])
+        self.assertEqual(search(self.bob, '月球基地'), [self.b])
+        self.assertEqual(search(self.alice, 'Bob private phrase'), [])
+        self.assertEqual(search(self.alice, 'Hidden thought'), [])
+        self.assertEqual(self.client.post('/api/archives/search', json={'query': 'TITLE'}).status_code, 401)
+        self.assertEqual(self.client.post('/api/archives/search', headers=self.alice,
+                                          json={'query': 'x' * 201}).status_code, 422)
+
     def close_registry(self):
         for rt in self.registry.items.values():
             rt.processes.close()
@@ -61,8 +95,73 @@ class EnterpriseAccessTests(TestCase):
             rt.worker.join(3)
         self.registry.store.database.close()
 
+    def test_member_and_admin_can_chat_without_eager_sandbox_or_host_tools(self):
+        catalog = self.client.get('/api/models', headers=self.bob).json()
+        self.assertEqual(catalog, self.client.get('/api/models', headers=self.alice).json())
+        self.assertTrue(catalog['defaultModel']['name'])
+        for actor, session in ((self.alice, self.a), (self.bob, self.b)):
+            with (self.subTest(session=session),
+                patch('agent.enterprise.sandbox.Sandbox.prepare', side_effect=AssertionError('No tool requested')) as prepare,
+                patch('agent.tools.router.execute', side_effect=AssertionError('No host tools')) as host,
+                patch('agent.model.catalog.ModelCatalog.get_binding', return_value=(object(), object())),
+                patch('agent.workflows.turn.nodes.stream', side_effect=lambda *a, **kw: (chunk for chunk in (ModelChunk(content='model reply', finish_reason='stop'),))) as stream,
+            ):
+                base = f'/api/sessions/{session}'
+                enabled = self.settings.sandbox is not None
+                self.assertIs(self.client.get('/api/account', headers=actor).json()['tools_enabled'], enabled)
+                self.assertEqual(self.client.post(base + '/access', headers=actor, json={'mode': 'audit'}).status_code,
+                                 200 if enabled else 503)
+                response = self.client.post(base + '/messages', headers=actor,
+                                            json={'client_message_id': str(uuid4()), 'content': 'hello'})
+                self.assertTrue(response.json()['accepted'], response.text)
+                self.registry.wait()
+                call = stream.call_args.args
+                if not enabled:
+                    self.assertEqual(call[3], [])
+                    self.assertIn('No tools', call[2][0]['content'])
+                self.assertNotIn('enable_mcp', [tool['function']['name'] for tool in call[3]])
+                events = self.registry.get(session).session.events.read()
+                self.assertEqual(events[-1]['type'], 'turn.completed', events[-1])
+                self.assertEqual(events[-1]['answer'], 'model reply')
+                prepare.assert_not_called()
+                host.assert_not_called()
+
+    def test_text_only_rejects_unexpected_tool_calls(self):
+        if self.settings.sandbox is not None:
+            return
+
+        def model(*_args, **_kwargs):
+            yield ModelChunk(tool_deltas=(ToolCallDelta(id='unexpected', name='bash', arguments='{}'),))
+
+        with (patch('agent.tools.router.ToolRouter.call') as tool,
+              patch('agent.model.catalog.ModelCatalog.get_binding', return_value=(object(), object())),
+              patch('agent.workflows.turn.nodes.stream', side_effect=model)):
+            url = f'/api/sessions/{self.b}/messages'
+            response = self.client.post(url, headers=self.bob,
+                                        json={'client_message_id': str(uuid4()), 'content': 'hello'})
+            self.assertEqual(response.status_code, 200)
+            self.registry.wait()
+            last = self.registry.get(self.b).session.events.read()[-1]
+            self.assertEqual(last['type'], 'turn.failed')
+            self.assertIn('text-only', last['reason'])
+            tool.assert_not_called()
+
     def test_model_discovery_is_opt_in_and_startup_only(self):
         self.assertEqual(self.startup_discoveries, int(self.settings.model_discovery))
+
+    def test_create_returns_the_selected_catalog_default(self):
+        default = self.client.get('/api/models', headers=self.bob).json()['defaultModel']
+        response = self.client.post('/api/sessions', headers=self.bob)
+        self.assertEqual(response.status_code, 200)
+        created = response.json()
+        self.assertEqual(created['model'], default)
+        self.assertEqual(self.registry.store.metadata(created['id'])['model'], default)
+
+    def test_explicit_model_refresh_is_opt_in_and_throttled(self):
+        with patch.object(self.web, 'refresh_catalog') as refresh:
+            for path in ('/api/models', '/api/models?refresh=true', '/api/models?refresh=true'):
+                self.assertEqual(self.client.get(path, headers=self.bob).status_code, 200)
+            self.assertEqual(refresh.call_count, int(self.settings.model_discovery))
 
     def test_authentication_origin_and_admin(self):
         for bad in ({}, {'x-chat-ai-oidc-subject': 'alice-sub'},
@@ -188,12 +287,11 @@ class EnterpriseAccessTests(TestCase):
     def test_runner_and_storage_fail_closed(self):
         path = f'/api/sessions/{self.a}/messages'
         identifier = str(uuid4())
-        response = self.client.post(path, json={'client_message_id': identifier, 'content': 'no execution'}, headers=self.alice)
-        self.assertEqual(response.status_code, 503)
+        payload = {'client_message_id': identifier, 'content': 'text only'}
+        self.assertEqual(self.client.post(path, json=payload).status_code, 401)
+        self.assertEqual(self.client.post(path, json=payload, headers=self.bob).status_code, 404)
         rt = self.registry.get(self.a)
-        self.assertEqual(rt.session.events.read(), [])
-        self.assertIsNone(rt._web_receipts.find(identifier))
-        with self.assertRaisesRegex(RuntimeError, 'Isolated execution'):
+        with self.assertRaisesRegex(RuntimeError, 'authenticated Web account'):
             rt.start('no execution')
         with self.assertRaisesRegex(RuntimeError, 'Isolated execution'):
             self.registry.delegate(self.a, 'no execution')
@@ -209,7 +307,7 @@ class EnterpriseExecutionTests(EnterpriseAccessTests):
     def test_runner_and_storage_fail_closed(self):
         from agent.enterprise.sandbox import Sandbox
         me = self.client.get('/api/account', headers=self.bob).json()
-        self.assertIs(me['execution_enabled'], True)
+        self.assertIs(me['tools_enabled'], True)
         self.assertEqual(self.client.post(f'/api/sessions/{self.b}/messages',
                          json={'client_message_id': str(uuid4()), 'files': ['unsupported']}, headers=self.bob).status_code, 400)
         rt = self.registry.get(self.b)
@@ -226,7 +324,7 @@ class EnterpriseExecutionTests(EnterpriseAccessTests):
             else:
                 yield ModelChunk(content='sandbox path', finish_reason='stop')
 
-        with (patch.object(Sandbox, 'prepare', autospec=True) as prepare,
+        with (patch.object(Sandbox, 'prepare', autospec=True, side_effect=AssertionError('Do not prepare eagerly')) as prepare,
               patch.object(Sandbox, 'call', autospec=True, return_value=ToolResult('sandbox write')) as invoke,
               patch('agent.model.catalog.ModelCatalog.get_binding', return_value=(object(), object())),
               patch('agent.workflows.turn.nodes.stream', side_effect=model)):
@@ -237,7 +335,7 @@ class EnterpriseExecutionTests(EnterpriseAccessTests):
             response = self.client.post(url, json=payload, headers=self.bob)
             self.assertTrue(response.json()['accepted'], response.text)
             self.registry.wait()
-            self.assertEqual(prepare.call_args.args, (rt.sandbox,))
+            prepare.assert_not_called()
             self.assertEqual(invoke.call_args.args[:3], (rt.sandbox, 'write_file', {'path': 'marker.txt', 'content': 'only Bob'}))
             self.assertEqual(rt.session.events.read()[-1]['type'], 'turn.completed')
             self.assertTrue(self.client.post(url, json=payload, headers=self.bob).json()['accepted'])

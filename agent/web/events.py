@@ -8,6 +8,7 @@ from contextlib import aclosing
 from anyio import CancelScope
 from starlette.responses import StreamingResponse
 
+from ..core.agent_factory import restore_session_model
 from ..core.session_runtime import SessionRuntime
 from .history import display_event
 
@@ -30,12 +31,13 @@ def initialize(runtime: SessionRuntime, after: int) -> tuple[dict, list[dict]]:
         changed = latest.get('model.changed', {})
         catalog = runtime.registry.catalog
         model = changed.get('new') or runtime.meta.get('model') or catalog.default().as_dict()
-        model = catalog.restore_route(model, explicit=(changed or runtime.meta).get('modelRouteExplicit', False))
+        model = restore_session_model(runtime.registry.config, catalog, model,
+                                      explicit=(changed or runtime.meta).get('modelRouteExplicit', False))
         measured = latest.get('context.measured', {})
         usage = ({key: measured[key] for key in ('usedTokens', 'limitTokens', 'estimated')}
                  if measured.get('seq', 0) > changed.get('seq', 0) else None)
         terminal_seq = max(latest.get(kind, {}).get('seq', 0) for kind in TERMINAL)
-        started_seq = latest.get('turn.started', {}).get('seq', 0)
+        started_seq = max(latest.get(kind, {}).get('seq', 0) for kind in ('turn.started', 'turn.resumed'))
         busy = runtime.busy and (not terminal_seq or started_seq > terminal_seq)
         state = {'type': 'session.init', 'id': runtime.session.id, 'seq': sequence, 'after': cursor,
                  'reset': reset, 'busy': busy, 'runId': runtime.steering.run_id if busy else None,

@@ -14,6 +14,7 @@ function receiver(id: string, target: StreamTarget) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let snapshot: number | null = null;
   let failed = false;
+  let ready = false;
   const discard = () => { clearTimeout(timer); timer = undefined; pending = []; };
   const flush = () => {
     const batch = pending;
@@ -24,7 +25,7 @@ function receiver(id: string, target: StreamTarget) {
     if (failed) return;
     failed = true; discard(); target.error(message);
   };
-  return { discard, error, receive(event: AgentEvent | ({ type: 'session.init' } & SessionState) | { type: 'session.ready'; seq: number }) {
+  return { discard, error, settled: () => failed || ready, receive(event: AgentEvent | ({ type: 'session.init' } & SessionState) | { type: 'session.ready'; seq: number }) {
     if (failed) return;
     if (!event || !Number.isSafeInteger(event.seq) || event.seq < 0 || typeof event.type !== 'string') {
       error('收到无法识别的执行事件'); return;
@@ -42,7 +43,7 @@ function receiver(id: string, target: StreamTarget) {
     if (event.type === 'session.ready') {
       flush();
       if (event.seq !== snapshot || target.cursor() !== snapshot) { error('会话事件不连续，请重新打开会话'); return; }
-      target.ready(event.seq); return;
+      ready = true; target.ready(event.seq); return;
     }
     const cursor = pending.at(-1)?.seq ?? target.cursor();
     if (event.seq <= cursor) return;
@@ -86,11 +87,21 @@ export class SessionStream {
       this.close?.();
       for (const [id, target] of targets) if (this.targets.get(id) === target) receivers.get(id)!.error(message);
     };
-    const expire = () => fail('会话连接超时，请检查网络或服务后重新打开会话');
+    const message = '会话连接超时，请检查网络或服务后重新打开会话';
+    const settle = () => { clearTimeout(timeout); this.deadline = 0; this.retry = 500; };
+    const expire = () => {
+      if (!opened) { fail(message); return; }
+      // An open HTTP stream may only send heartbeats or initialize some targets.
+      for (const [id, handler] of receivers) {
+        if (targets.get(id) === this.targets.get(id) && !handler.settled()) handler.error(message);
+      }
+      settle();
+    };
     // Keep one deadline across retries; fast network errors must not extend it.
     this.deadline ||= Date.now() + 30_000;
     const remaining = this.deadline - Date.now();
-    if (remaining <= 0) { expire(); return; }
+    if (remaining <= 0) { fail(message); return; }
+    let opened = false;
     const source = new EventSource(`/api/session-stream?${query}`);
     const timeout = setTimeout(expire, remaining);
     this.close = () => {
@@ -101,8 +112,7 @@ export class SessionStream {
       for (const handler of receivers.values()) handler.discard();
     };
     source.onopen = () => {
-      clearTimeout(timeout);
-      this.deadline = 0; this.retry = 500;
+      opened = true;
       for (const [id, target] of targets) if (this.targets.get(id) === target) target.connection(true);
     };
     source.onmessage = ({ data }) => {
@@ -111,6 +121,7 @@ export class SessionStream {
         if (targets.get(id) !== this.targets.get(id)) return;
         if (typeof error === 'string') receivers.get(id)?.error(error);
         else receivers.get(id)?.receive(event);
+        if ([...receivers.values()].every(handler => handler.settled())) settle();
       } catch { fail('收到无法识别的会话连接响应，请重新打开会话'); }
     };
     const reconnect = () => {

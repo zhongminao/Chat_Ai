@@ -30,13 +30,13 @@ export function useSessions() {
   const [defaultModel, setDefaultModel] = useState<Model | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
 
-  const refreshModels = useCallback(async () => {
+  const refreshModels = useCallback(async (refresh = true) => {
     if (modelRequest.current) return;
     const request = new AbortController();
     modelRequest.current = request;
     setModelsRefreshing(true); setModelsError(null);
     try {
-      const catalog = await api.models(request.signal);
+      const catalog = await api.models(request.signal, refresh);
       if (!request.signal.aborted) { setModels(catalog.models); setDefaultModel(catalog.defaultModel); }
     } catch (error) {
       if (!request.signal.aborted) setModelsError(errorMessage(error));
@@ -49,7 +49,7 @@ export function useSessions() {
   }, []);
 
   useEffect(() => {
-    void refreshModels();
+    void refreshModels(false);
     return () => { modelRequest.current?.abort(); modelRequest.current = null; };
   }, [refreshModels]);
 

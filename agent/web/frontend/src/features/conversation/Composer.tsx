@@ -18,8 +18,8 @@ interface Props {
   accessMode: AccessMode; accessDisabled: boolean; approvals: ReactNode;
   onAccessChange: (mode: AccessMode) => void;
   ready: boolean; connected: boolean; connectionFailed?: boolean; busy: boolean;
-  readOnly: boolean; sandbox?: boolean;
-  pending: 'send' | 'stop' | 'model' | null;
+  readOnly: boolean; sandbox?: boolean; textOnly?: boolean;
+  pending: 'send' | 'stop' | 'model' | 'resume' | null;
   model: Model | null; models: ModelGroup[];
   modelsRefreshing: boolean; modelsError: string | null; onRefreshModels: () => Promise<void>;
   sessionId: string | null; images: ImageAsset[];
@@ -201,10 +201,10 @@ export function Composer(props: Props) {
               onClick={() => { menu.current?.removeAttribute('open'); folderInput.current?.click(); }}><Icon name="folder" size={16} />文件夹</button>
           </div>
         </details>}
-        <select className={`access-picker ${props.accessMode}`} aria-label="访问模式" value={props.accessMode}
+        {props.textOnly ? <span className="muted text-only-label">仅文本对话</span> : <select className={`access-picker ${props.accessMode}`} aria-label="访问模式" value={props.accessMode}
           disabled={props.accessDisabled} onChange={event => props.onAccessChange(event.target.value as AccessMode)}>
           <option value="audit">审计</option><option value="full_access">完全访问</option>
-        </select>
+        </select>}
         </div><div className="composer-right-actions">
         <ContextMeter usage={props.contextUsage} />
         <ModelPicker groups={props.models} model={props.model}

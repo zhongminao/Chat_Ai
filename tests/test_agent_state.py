@@ -227,6 +227,8 @@ class AgentStateTests(unittest.TestCase):
                 records = self.session.session.events.read()
                 turn = next(event for event in reversed(records) if event['type'] == 'turn.started')
                 expected = [*before, time_notice(turn['currentTime']), {'role': 'user', 'content': prompt}]
+                if partial:
+                    expected.append({'role': 'assistant', 'content': partial})
                 self.assertEqual(self.agent.state['messages'], expected)
                 self.assertEqual(self.agent.state['execution']['status'], 'failed')
                 self.assertEqual(restore_model_messages(records, expected[0]), expected)

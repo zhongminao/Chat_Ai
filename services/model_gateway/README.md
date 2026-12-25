@@ -72,3 +72,41 @@ under `~/.local/share/chat-ai-model-gateway/`. The deployed port is `18100`;
 loads its credentials from `~/.config/chat_ai/chat.env`. Ordinary chat_ai deployments
 do not restart this service. The local-model gateway and the existing KVM tunnel
 are managed separately.
+
+## Model stream timing
+
+The Agent and this cloud gateway write one `model_stream` JSON summary each at
+INFO, not a line per chunk. In Uvicorn's normal logging configuration these go
+through `uvicorn.error.model_stream.agent` and `uvicorn.error.model_stream.gateway`.
+An embedded or CLI process can enable those loggers explicitly. Gateway Uvicorn
+access logging is disabled so query strings do not enter access logs.
+
+Join on `request_id`: the Agent assigns one UUIDv4 per Chat Completions or
+Responses request and sends it in `X-ChatAI-Stream-ID`. Existing SDK retries
+before stream delivery keep the same ID; `attempts` counts HTTP sends, so that
+ID can match more than one gateway summary. A missing, duplicate, or malformed
+header gets a fresh ID at this gateway. The cloud gateway does not forward the
+ID to the provider. The separate local-model proxy does not gain gateway-side
+timing from this code; Agent metrics still apply to local model requests.
+
+- Gateway times start on entry to a recognized generation route. Raw-body times
+  are when the gateway reads nonempty upstream bytes; downstream times are
+  **after** `await send` of each nonempty ASGI body. This is delivery to the ASGI
+  server, not proof the client received the bytes. Local error response bodies
+  contribute only to downstream counters. Empty terminating frames do not count.
+- Agent times start at HTTP request preparation, after Responses JSON encoding.
+  Raw counters describe successful HTTP response bytes observed by HTTPX before
+  content decoding. First decoded event, first parsed `ModelChunk`, and first
+  nonempty `ModelChunk.content` are separate timemarks. The latter is availability
+  of answer text to the turn, not the buffered `message.delta`, browser paint, or
+  a measurement of reasoning or tool arguments.
+- Durations are monotonic milliseconds relative to each process's own request
+  start. Compare stages within a summary; do not subtract the two clocks.
+  Inter-chunk gaps are between nonempty observations and can include backpressure
+  or consumer time; they are not upstream token-generation rates. A milestone
+  that was never reached, or a gap with fewer than two observations, is `null`.
+
+The summaries contain only the bounded ID, fixed protocol/outcome labels, status
+codes, timings, and counts. They do not contain URLs, headers, prompts, delta
+content, credentials, tokens, or upstream exception messages. No stream buffering,
+replays, or additional model requests are introduced.

@@ -24,7 +24,7 @@ from oauthlib.oauth2 import WebApplicationClient
 from agent.agentsessionstate.config import load
 from agent.core.session_registry import SessionRegistry
 from agent.enterprise.settings import EnterpriseSettings
-from deploy.enterprise.oidc.gateway import FLOW_COOKIE, SESSION_COOKIE, OIDCIngress, create_app
+from deploy.enterprise.oidc.gateway import FLOW_COOKIE, GUEST_COOKIE, SESSION_COOKIE, OIDCIngress, create_app
 from deploy.enterprise.oidc.provider import CALLBACK, Provider
 
 
@@ -193,6 +193,38 @@ class OIDCIntegrationTests(TestCase):
         self.assertTrue(any(SESSION_COOKIE in line and 'HttpOnly' in line and 'Secure' in line for line in cookies))
         self.assertTrue(any(FLOW_COOKIE in line and 'Max-Age=0' in line for line in cookies))
         return browser.get('/api/account')
+
+    def test_guest_isolation_admin_login_and_fresh_guest_after_logout(self):
+        settings = replace(SETTINGS, guests=True)
+        self.backend.app.state.accounts.settings = settings
+        self.gateway.guests = {}
+        c = self.browser
+        origin = {'origin': ORIGIN}
+        forged = {'x-chat-ai-oidc-subject': ADMIN, 'x-chat-ai-proxy-secret': SETTINGS.proxy_secret}
+        self.assertEqual(c.get('/api/sessions', headers=forged).status_code, 401)
+        response = c.get('/api/account', headers=forged)
+        guest = response.json()
+        self.assertEqual(guest['role'], 'guest')
+        self.assertFalse(guest['tools_enabled'])
+        self.assertIn('HttpOnly', response.headers['set-cookie'])
+        token = c.cookies[GUEST_COOKIE]
+        self.assertEqual(c.get('/api/accounts').status_code, 403)
+        self.assertEqual(c.post('/api/sessions', headers={'origin': 'https://other.test'}).status_code, 401)
+        response = c.post('/api/sessions', headers=origin)
+        self.assertEqual(response.status_code, 200, response.text)
+        session = response.json()['id']
+        self.assertEqual(c.post(f'/api/sessions/{session}/access', headers=origin, json={'mode': 'full_access'}).status_code, 403)
+        self.assertEqual(c.post(f'/api/sessions/{session}/images', headers=origin, content=b'fake').status_code, 403)
+        self.assertEqual(c.post(f'/api/sessions/{session}/messages', headers=origin, content=b'x'*17000).status_code, 413)
+        self.assertEqual(c.get('/api/models').status_code, 200)
+        with TestClient(self.gateway, base_url=ORIGIN, follow_redirects=False) as other:
+            self.assertNotEqual(other.get('/api/account').json()['id'], guest['id'])
+            self.assertEqual(other.get(f'/api/sessions/{session}/history').status_code, 404)
+        self.assertEqual(self.login().json()['role'], 'admin')
+        self.assertEqual(c.get(f'/api/sessions/{session}/history').status_code, 404)
+        self.assertEqual(c.get('/oauth2/sign_out').status_code, 303)
+        self.assertEqual(c.get('/api/sessions', headers={'cookie': f'{GUEST_COOKIE}={token}'}).status_code, 401)
+        self.assertNotEqual(c.get('/api/account').json()['id'], guest['id'])
 
     def test_real_redirect_cookies_headers_origin_and_logout(self):
         raw = [(b'x-chat-ai-proxy-secret', SETTINGS.proxy_secret.encode()), (b'X-Chat-Ai-Proxy-Secret', b'spoofed'),

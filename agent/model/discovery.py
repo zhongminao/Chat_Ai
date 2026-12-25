@@ -3,14 +3,19 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 from typing import Any
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .providers import deepseek, gpt
 
 
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def get_json(url: str, api_key: str, timeout: float = 8) -> dict[str, Any]:
     request = Request(url, headers={"Authorization": f"Bearer {api_key}"})
-    with build_opener(ProxyHandler({})).open(request, timeout=timeout) as response:
+    with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=timeout) as response:
         return json.loads(response.read())
 
 
@@ -49,6 +54,11 @@ def _reasoning_metadata(raw: dict[str, Any]) -> dict[str, Any]:
     return metadata
 
 
+def _ready(raw: dict, config: dict) -> bool:
+    status = raw.get("status")
+    return not config.get("require_loaded") or (isinstance(status, dict) and status.get("value") == "loaded")
+
+
 def refresh_catalog(catalog, timeout: float = 8) -> dict[str, str]:
     # Publish one complete snapshot; readers keep the previous list during refresh.
     with catalog._lock:
@@ -69,7 +79,7 @@ def refresh_catalog(catalog, timeout: float = 8) -> dict[str, str]:
                     config = snapshot["providers"][name]
                     models = [{**_normalize(config.get("adapter", name), raw), **_reasoning_metadata(raw)}
                               for raw in future.result().get("data", [])
-                              if isinstance(raw, dict)]
+                              if isinstance(raw, dict) and _ready(raw, config)]
                     default_protocol = (config.get("defaults") or {}).get("protocol", "chat_completions")
                     overrides = config.get("models") or {}
                     snapshot["discovered"][name] = [item for item in models if item.get("id") and item.get(

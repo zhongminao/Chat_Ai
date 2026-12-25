@@ -26,7 +26,7 @@ export function ToolCallCard({ item, sessionId, images = [], waiting = false, di
   const imageOutput = item.name === 'read_image' && sessionId && item.readImageIds?.length
     ? <ToolImagePreview ids={item.readImageIds} assets={images} sessionId={sessionId} /> : null;
   const failed = toolFailed(item);
-  const indicator = failed ? 'error' : item.status === 'running' ? 'running' : 'completed';
+  const indicator = failed ? 'error' : item.status === 'running' || item.status === 'pending' ? 'running' : 'completed';
   useEffect(() => {
     const output = outputRef.current;
     if (!output) return;
@@ -59,7 +59,7 @@ export function ToolCallCard({ item, sessionId, images = [], waiting = false, di
       {view.target && <code className="tool-target" title={view.target}>{view.target}</code>}
       <span className={`tool-status ${failed ? 'error' : item.status}`}>
         <span className={`tool-status-dot ${indicator}`} aria-hidden="true" />
-        {failed ? '出错' : waiting && item.status === 'running' ? '等待审批' : toolStatus[item.status]}
+        {failed ? '出错' : waiting ? '等待审批' : toolStatus[item.status]}
       </span><Icon name="down" size={14} />
     </DisclosureSummary>
     <div className="tool-body">

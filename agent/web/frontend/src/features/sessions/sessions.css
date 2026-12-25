@@ -14,13 +14,7 @@
 .session-menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 10px; white-space: nowrap; border: 0; border-radius: 6px; background: transparent; color: #3f4248; font: inherit; font-size: 13px; text-align: left; }
 .session-menu button:hover:not(:disabled), .session-menu button:focus-visible { background: #eef1f6; outline: none; }
 .session-menu .session-menu-delete { color: #b43c3c; border-top: 1px solid #eef0f3; border-radius: 0 0 6px 6px; }
-.session-archive { flex: none; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--border); padding-top: 6px; }
-.session-archive.is-open { max-height: 40%; }
-.archive-toggle { display: flex; align-items: center; gap: 9px; flex: none; width: 100%; padding: 12px 10px; border: 0; border-radius: 8px; background: transparent; color: #626974; font: inherit; font-size: 13px; text-align: left; }
-.archive-toggle:hover { background: #eceef2; }
 .archive-count { margin-left: auto; font-size: 11px; color: var(--muted); }
-.session-archive.is-open .archive-toggle > svg:last-child { transform: rotate(180deg); }
-.archive-list { flex: 1 1 auto; }
 .archive-date-toggle { display: flex; align-items: center; gap: 6px; width: 100%; padding: 8px 10px; border: 0; border-radius: 6px; background: transparent; color: #626974; font: inherit; font-size: 12px; text-align: left; }
 .archive-date-toggle:hover { background: #eceef2; }
 .archive-date-toggle[aria-expanded="false"] > svg { transform: rotate(-90deg); }
@@ -35,3 +29,10 @@
 .session-indicator.unread { width: 7px; height: 7px; border-radius: 50%; background: #426fc9; }
 .session-indicator.failed { width: 14px; height: 14px; border-radius: 50%; color: white; background: #bf4141; font-size: 11px; font-weight: 700; }
 @media (prefers-reduced-motion: reduce) { .session-indicator.running { animation: none; } }
+
+.archive-controls, .archive-controls form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.archive-controls { margin-bottom: 10px; }
+.archive-controls form { flex: 1 1 240px; }
+.archive-controls :is(input, select) { min-width: 0; min-height: 34px; padding: 4px 8px; font: inherit;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: inherit; }
+.archive-controls input { flex: 1 1 120px; width: 0; }

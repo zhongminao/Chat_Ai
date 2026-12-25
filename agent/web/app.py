@@ -1,7 +1,9 @@
 import asyncio
+from collections import deque
 from contextlib import asynccontextmanager
 import threading
 from pathlib import Path
+from time import monotonic
 from typing import Literal
 from uuid import UUID
 
@@ -19,13 +21,41 @@ from ..agentsessionstate.commands import SwitchModel
 from .images import image_router
 from .files import file_router
 from .workspace_files import workspace_file_router
-from .enterprise import Account, guard_session, stream_authorizer, router as account_router
+from .enterprise import Account, forbid_guest, guard_session, stream_authorizer, router as account_router
 from .events import EventStreamingResponse, mux_session_events, session_events
 from .history import history_page
+from .archive_search import search_archives
 from .shutdown import shutdown_signals
 
 
 MODEL_REFRESH_TIMEOUT = 5
+MODEL_REFRESH_INTERVAL = 30
+_model_refresh_lock = threading.Lock()
+_model_refreshed_at = float("-inf")
+GUEST_SESSIONS = 4
+GUEST_MESSAGE_MAX = 8000
+GUEST_TURNS = 8
+ALL_GUEST_TURNS = 24
+_guest_turns = deque()
+_guest_lock = threading.Lock()
+
+
+def check_guest_message(account, content):
+    if not (account and 'guest' in account):
+        return
+    if len(content) > GUEST_MESSAGE_MAX:
+        raise HTTPException(413, 'Guest messages are limited to 8000 characters')
+    if not account['guest'].active():
+        raise HTTPException(401, 'Guest access expired')
+    with _guest_lock:
+        now = monotonic()
+        while _guest_turns and _guest_turns[0][0] <= now - 60:
+            _guest_turns.popleft()
+        if (len(_guest_turns) >= ALL_GUEST_TURNS or
+                sum(owner == account['id'] for _, owner in _guest_turns) >= GUEST_TURNS):
+            raise HTTPException(429, 'Guest inference limit reached; try again in a minute',
+                                headers={'Retry-After': '60'})
+        _guest_turns.append((now, account['id']))
 
 
 class MessagePayload(BaseModel):
@@ -38,10 +68,21 @@ class SendMessageRequest(MessagePayload):
     client_message_id: UUID
 
 
+class ResumeTurnRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str = Field(min_length=1, max_length=128)
+    failed_seq: StrictInt = Field(gt=0, le=2**53 - 1)
+
+
 class SwitchModelRequest(BaseModel):
     provider: str
     model: str
     reasoning_effort: str | None = None
+
+
+class ArchiveSearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=200)
 
 
 class UpdateSessionRequest(BaseModel):
@@ -129,9 +170,8 @@ def runtime(session_id: str) -> SessionRuntime:
     return registry.get(session_id)
 
 
-api.include_router(image_router(session_store))
-api.include_router(file_router(session_store))
-api.include_router(workspace_file_router(session_store))
+for resource in (image_router, file_router, workspace_file_router):
+    api.include_router(resource(session_store), dependencies=[Depends(forbid_guest)])
 api.include_router(account_router)
 
 
@@ -146,7 +186,14 @@ def index():
 @api.post("/api/sessions")
 def create(account: Account = None):
     metadata = {"owner_id": account["id"]} if account else {}
-    return {"id": registry.create(**metadata).session.id}
+    if account and 'guest' in account:
+        with _guest_lock:
+            if len(session_store.list_summaries(account['id'])) >= GUEST_SESSIONS:
+                raise HTTPException(429, 'Delete an existing guest session before creating another')
+            session = registry.create(**metadata)
+    else:
+        session = registry.create(**metadata)
+    return {"id": session.session.id, "model": session.meta["model"]}
 
 
 @api.delete("/api/sessions/{session_id}")
@@ -170,6 +217,25 @@ def sessions(account: Account = None):
         if item["busy"]:
             item["status"] = "running"
     return {"sessions": result}
+
+
+_archive_search_slots = threading.BoundedSemaphore(2)
+
+
+@api.post("/api/archives/search")
+def archive_search(request: ArchiveSearchRequest, account: Account = None):
+    query = request.query.strip().casefold()
+    if not query:
+        raise HTTPException(400, 'Enter a search term')
+    if not _archive_search_slots.acquire(blocking=False):
+        raise HTTPException(429, 'Archive search is busy; retry shortly')
+    try:
+        result = search_archives(session_store, account['id'] if account else None, query)
+        return JSONResponse({'ids': result}, headers={'Cache-Control': 'no-store'})
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise HTTPException(500, 'Archive search failed') from exc
+    finally:
+        _archive_search_slots.release()
 
 
 @api.get("/api/sessions/{session_id}/watch")
@@ -226,7 +292,8 @@ def decide_approval(session_id: str, approval_id: str, request: ApprovalDecision
 
 @api.post("/api/sessions/{session_id}/access")
 def access_mode(session_id: str, request: AccessModeRequest, account: Account = None):
-    if account and not registry.execution_enabled:
+    forbid_guest(account)
+    if account and not registry.tools_enabled:
         raise HTTPException(503, 'Isolated execution is not available in this pilot')
     gate = runtime(session_id).approvals
     try:
@@ -237,11 +304,18 @@ def access_mode(session_id: str, request: AccessModeRequest, account: Account = 
 
 
 @api.get("/api/models")
-def models(account: Account = None):
+def models(account: Account = None, refresh: bool = False):
+    global _model_refreshed_at
     catalog = registry.catalog
-    # Enterprise discovery is opt-in at startup; requests only read that snapshot.
     if not account:
         refresh_catalog(catalog, timeout=MODEL_REFRESH_TIMEOUT)
+    elif refresh and app.state.accounts.settings.model_discovery and _model_refresh_lock.acquire(blocking=False):
+        try:
+            if monotonic() - _model_refreshed_at >= MODEL_REFRESH_INTERVAL:
+                refresh_catalog(catalog, timeout=MODEL_REFRESH_TIMEOUT)
+                _model_refreshed_at = monotonic()
+        finally:
+            _model_refresh_lock.release()
     return {"defaultModel": catalog.new_session_default().as_dict(), "models": [
         {"provider": provider, "displayName": data.get("display_name", provider),
          "models": [{"id": item["id"], "name": item.get("name", item["id"]),
@@ -278,13 +352,21 @@ def send(session_id: str, message: SendMessageRequest, account: Account = None):
     turn.started; retrying that UUID never executes it again. A busy rejection
     for a new UUID does not consume that UUID or steer the running turn.
     """
-    if account and not registry.execution_enabled:
-        raise HTTPException(503, 'Isolated execution is not available in this pilot')
     if account and (message.images or message.files):
         raise HTTPException(400, 'Enterprise sandbox does not import attachments in this pilot')
+    check_guest_message(account, message.content)
     try:
         return runtime(session_id).enqueue_web(str(message.client_message_id), message.content, message.images, message.files,
                                                **({'account': account} if account else {}))
+    except PermissionError as exc:
+        raise HTTPException(403, 'Account access denied') from exc
+
+
+@api.post('/api/sessions/{session_id}/resume')
+def resume(session_id: str, request: ResumeTurnRequest, account: Account = None):
+    try:
+        return runtime(session_id).resume_web(request.run_id, request.failed_seq, account=account,
+                                              admit=lambda: check_guest_message(account, ''))
     except PermissionError as exc:
         raise HTTPException(403, 'Account access denied') from exc
 
@@ -293,6 +375,7 @@ def send(session_id: str, message: SendMessageRequest, account: Account = None):
 def guide(session_id: str, message: GuidanceRequest, account: Account = None):
     if account and (message.images or message.files):
         raise HTTPException(400, 'Enterprise sandbox does not import attachments in this pilot')
+    check_guest_message(account, message.content)
     return runtime(session_id).guide_web(message.message_id, message.run_id,
                                          message.content, message.images, message.files)
 

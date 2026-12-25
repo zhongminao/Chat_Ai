@@ -2,13 +2,14 @@ import type { AgentEvent, ContextUsage, HistoryPage, ImageAsset, Model, SessionS
 
 export type TextItem = { id: string; kind: 'text'; role: 'user' | 'assistant'; content: string; images?: string[]; videos?: string[];
   guidance?: 'queued' | 'applied' | 'undelivered'; urgent?: boolean; guidanceDraft?: PendingGuidance['draft']; guidanceRunId?: string };
-export type ToolItem = { id: string; kind: 'tool'; name: string; callId?: string; arguments?: unknown; result?: unknown; readImageIds?: string[]; process?: ToolProcess; execution?: ShellExecution; status: 'running' | 'completed' | 'interrupted' | 'skipped' | 'rejected' };
+export type ToolItem = { id: string; kind: 'tool'; name: string; callId?: string; arguments?: unknown; result?: unknown; readImageIds?: string[]; process?: ToolProcess; execution?: ShellExecution; status: 'pending' | 'running' | 'completed' | 'interrupted' | 'skipped' | 'rejected' };
 export type ExecutionItem = TextItem | ToolItem;
 export type ContextCompactionItem = { id: string; kind: 'context'; status: 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'; reason?: string };
 export type ReportItem = { id: string; kind: 'report'; content: string; process: ExecutionItem[]; durationSeconds: number | null };
 export type QuestionItem = { id: string; kind: 'question'; questionId: string; callId: string; runId?: string;
   question: string; options: QuestionOption[]; status: 'pending' | 'answered' | 'cancelled'; answer?: QuestionAnswer };
 export type Item = ExecutionItem | ReportItem | ContextCompactionItem | QuestionItem;
+export type ModelActivity = { recovering: true } | { recovering: false; at?: number };
 export interface Conversation {
   contextUsage: ContextUsage | null;
   items: Item[];
@@ -16,6 +17,8 @@ export interface Conversation {
   seq: number;
   assistantId: string | null;
   busy: boolean;
+  modelActivity: ModelActivity | null;
+  recoverable: { runId: string; seq: number; reason: string } | null;
   runId: string | null;
   ready: boolean;
   model: Model | null;
@@ -31,7 +34,7 @@ export interface Conversation {
 }
 
 export const emptyConversation = (): Conversation => ({
-  contextUsage: null, items: [], images: [], seq: 0, assistantId: null, busy: false, runId: null, ready: false,
+  contextUsage: null, items: [], images: [], seq: 0, assistantId: null, busy: false, modelActivity: null, recoverable: null, runId: null, ready: false,
   model: null, error: null, session: null, execution: null,
   minSeq: 0, hasMore: false, history: [], snapshotSeq: 0, live: [], revision: 0,
 });
@@ -59,10 +62,13 @@ function applyEvent(state: Conversation, event: AgentEvent): Conversation {
   let next = { ...state, seq: event.seq };
   switch (event.type) {
     case 'turn.started':
-      next = { ...next, busy: true, runId: event.runId ?? null, assistantId: null, error: null,
+      next = { ...next, busy: true, runId: event.runId ?? null, assistantId: null, error: null, recoverable: null, modelActivity: null,
         execution: { startIndex: state.items.length + 1, startedAt: event.time },
         items: [...state.items, { id: `user:${event.clientMessageId ?? event.seq}`, kind: 'text', role: 'user', content: event.prompt,
           images: event.images?.map(image => image.id), ...(event.videos?.length ? { videos: event.videos } : {}) }] };
+      break;
+    case 'turn.resumed':
+      next = { ...next, busy: true, runId: event.runId, error: null, recoverable: null, modelActivity: null };
       break;
     case 'guidance.queued':
       next.items = [...state.items, guidanceItem(event, 'queued')];
@@ -86,8 +92,17 @@ function applyEvent(state: Conversation, event: AgentEvent): Conversation {
       next.items = state.items.map(item => item.id === `guidance:${event.messageId}` && item.kind === 'text'
         ? { ...item, guidance: 'undelivered' } : item);
       break;
-    case 'model.started': next.assistantId = null; break;
+    case 'model.started':
+      if (!state.modelActivity?.recovering) {
+        next.assistantId = null;
+        next.modelActivity = { recovering: false, at: event.time };
+      }
+      break;
+    case 'model.progress': next.modelActivity = { recovering: false, at: event.time }; break;
+    case 'model.recovering': next.modelActivity = { recovering: true }; break;
+    case 'model.completed': next.modelActivity = null; break;
     case 'model.interrupted':
+      next.modelActivity = null;
       if (event.answer) next.items = state.assistantId
         ? state.items.map(item => item.kind === 'text' && item.id === state.assistantId ? { ...item, content: event.answer } : item)
         : appendExecution(state.items, { id: `assistant:${event.seq}`, kind: 'text', role: 'assistant', content: event.answer });
@@ -112,6 +127,8 @@ function applyEvent(state: Conversation, event: AgentEvent): Conversation {
       break;
     }
     case 'message.delta': {
+      if (!event.text) break;
+      if (event.text.trim()) next.modelActivity = { recovering: false, at: event.time };
       const id = state.assistantId ?? `assistant:${event.seq}`;
       const exists = state.items.some(item => item.id === id);
       next.assistantId = id;
@@ -138,6 +155,7 @@ function applyEvent(state: Conversation, event: AgentEvent): Conversation {
         name: 'agent_correction', status: 'completed', arguments: { sender_id: event.senderId }, result: event.content });
       break;
     case 'tool.requested':
+    case 'tool.started':
     case 'tool.process':
     case 'tool.completed': {
       if (event.tool === 'submit' || (event.tool === 'ask_user' && state.items.some(item =>
@@ -168,15 +186,20 @@ function applyEvent(state: Conversation, event: AgentEvent): Conversation {
     case 'turn.failed':
     case 'error':
       next.error = event.type === 'turn.failed' ? event.reason : event.reason ?? event.message;
+      next.recoverable = event.type === 'turn.failed' && event.recoverable && event.runId
+        ? { runId: event.runId, seq: event.seq, reason: event.reason } : null;
       // Failed and cancelled runs cannot leave a tool card marked as running.
       next.items = interruptPending(state.items);
-      next.busy = false; next.runId = null; next.assistantId = null; next.execution = null;
+      next.busy = false; next.modelActivity = null; next.runId = null; next.assistantId = null;
+      if (!next.recoverable) next.execution = null;
       break;
     case 'turn.cancelled':
       next.items = interruptPending(state.items);
-      next.busy = false; next.runId = null; next.assistantId = null; next.execution = null;
+      // fall through
+    case 'turn.completed':
+      next.busy = false; next.modelActivity = null; next.runId = null; next.assistantId = null;
+      next.execution = null; next.recoverable = null;
       break;
-    case 'turn.completed': next.busy = false; next.runId = null; next.assistantId = null; next.execution = null; break;
   }
   for (const image of eventImages(event)) {
     if (event.seq > (state.session?.seq ?? 0) || !next.images.some(entry => entry.id === image.id)) {
@@ -186,7 +209,7 @@ function applyEvent(state: Conversation, event: AgentEvent): Conversation {
   return next;
 }
 
-type ToolEvent = Extract<AgentEvent, { type: 'tool.requested' | 'tool.process' | 'tool.completed' }>;
+type ToolEvent = Extract<AgentEvent, { type: 'tool.requested' | 'tool.started' | 'tool.process' | 'tool.completed' }>;
 
 function toolKey({ runId, callId }: { runId?: string; callId: string }): string {
   return runId ? `tool-run:${JSON.stringify([runId, callId])}` : `tool:${callId}`;
@@ -195,7 +218,8 @@ function toolKey({ runId, callId }: { runId?: string; callId: string }): string 
 function upsertTool(items: Item[], event: ToolEvent): Item[] {
   const id = toolKey(event);
   const patch: Partial<ToolItem> = event.type === 'tool.requested' ? { arguments: event.arguments }
-    : event.type === 'tool.process' ? { process: event.process } : {
+    : event.type === 'tool.started' ? { status: 'running' }
+    : event.type === 'tool.process' ? { process: event.process, status: event.process.reason === 'running' ? 'running' : 'completed' } : {
       result: event.result, execution: event.execution,
       readImageIds: [...new Set(eventImages(event).map(image => image.id))],
       status: event.status ?? (String(event.result).startsWith('[tool cancelled]') ? 'interrupted'
@@ -215,7 +239,8 @@ function upsertTool(items: Item[], event: ToolEvent): Item[] {
   });
   if (found) return updated;
   // A history page can start at a process/result event; do not invent the arguments.
-  const status = event.type === 'tool.process' && event.process.reason !== 'running' ? 'completed' : 'running';
+  const status = event.type === 'tool.requested' ? 'pending'
+    : event.type === 'tool.process' && event.process.reason !== 'running' ? 'completed' : 'running';
   return appendExecution(items, { id, kind: 'tool', name: event.tool, status,
     ...(event.runId ? { callId: event.callId } : {}), ...patch });
 }
@@ -240,7 +265,8 @@ function interruptPending(items: Item[]): Item[] {
   // An idle runtime or a stopped turn does not mean accepted guidance was lost.
   // Only guidance.undelivered can declare it undelivered; the server may carry it into the next turn.
   return items.map(item => item.kind === 'question' && item.status === 'pending' ? { ...item, status: 'cancelled' }
-    : (item.kind === 'tool' || item.kind === 'context') && item.status === 'running'
+    : ((item.kind === 'tool' || item.kind === 'context') && item.status === 'running'
+      || item.kind === 'tool' && item.status === 'pending')
     ? { ...item, status: 'interrupted' } : item);
 }
 
@@ -276,6 +302,7 @@ function rebuild(state: Conversation, history: AgentEvent[], live: AgentEvent[],
     busy: state.busy, runId: state.runId,
     ready: state.ready, error: state.error };
   if (state.ready && !state.busy) {
+    result.modelActivity = null;
     result.items = interruptPending(result.items);
   }
   return result;
@@ -307,7 +334,7 @@ export function conversationReducer(state: Conversation, action: Action): Conver
       const atSnapshot = state.seq === action.seq;
       const view = atSnapshot ? syncPendingGuidance(state, state.session) : state;
       return { ...view, ready: true, busy, runId: busy ? (atSnapshot ? state.session.runId ?? state.runId : state.runId) : null,
-        model: atSnapshot ? state.session.model : state.model,
+        model: atSnapshot ? state.session.model : state.model, modelActivity: busy ? view.modelActivity : null,
         items: busy ? view.items : interruptPending(view.items) };
     }
     case 'disconnected': return { ...state, ready: false };

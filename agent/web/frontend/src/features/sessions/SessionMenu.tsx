@@ -72,6 +72,6 @@ export function SessionMenu(props: Props) {
       <button role="menuitem" className="session-menu-delete" disabled={props.disabled || props.deleteDisabled}
         title={props.deleteDisabled ? '请先停止运行中的会话' : undefined}
         onClick={() => { close(true); props.onDelete(); }}><Icon name="trash" size={15} />删除</button>
-    </div>, document.body)}
+    </div>, trigger.current?.closest('dialog[open]') ?? document.body)}
   </>;
 }

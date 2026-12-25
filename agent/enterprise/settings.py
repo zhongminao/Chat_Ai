@@ -34,13 +34,16 @@ class EnterpriseSettings:
     proxy_secret: str = field(repr=False)
     sandbox: SandboxSettings | None = None
     model_discovery: bool = False
+    private_mcp: bool = False
+    guests: bool = False
 
 
 def load_enterprise(value) -> EnterpriseSettings | None:
     if value is None:
         return None
     required = {'issuer', 'origin', 'bootstrap_subject'}
-    if not isinstance(value, dict) or not required <= value.keys() <= required | {'sandbox', 'model_discovery'}:
+    optional = {'sandbox', 'model_discovery', 'private_mcp', 'guests'}
+    if not isinstance(value, dict) or not required <= value.keys() <= required | optional:
         raise ValueError('enterprise requires issuer, origin and bootstrap_subject')
     for name in ('issuer', 'origin'):
         raw = value[name]
@@ -56,11 +59,15 @@ def load_enterprise(value) -> EnterpriseSettings | None:
     secret = os.environ.get('CHAT_AI_ENTERPRISE_PROXY_SECRET', '')
     if len(secret) < 32 or not secret.isascii() or any(not 33 <= ord(c) <= 126 for c in secret):
         raise ValueError('enterprise requires CHAT_AI_ENTERPRISE_PROXY_SECRET (at least 32 visible ASCII characters)')
-    model_discovery = value.get('model_discovery', False)
-    if type(model_discovery) is not bool:
-        raise ValueError('enterprise.model_discovery must be boolean')
-    return EnterpriseSettings(value['issuer'], value['origin'], subject, secret,
-                              load_sandbox(value.get('sandbox')), model_discovery)
+    flags = {name: value.get(name, False) for name in ('model_discovery', 'private_mcp', 'guests')}
+    for name, enabled in flags.items():
+        if type(enabled) is not bool:
+            raise ValueError(f'enterprise.{name} must be boolean')
+    return EnterpriseSettings(value['issuer'], value['origin'], subject, secret, load_sandbox(value.get('sandbox')), **flags)
+
+
+def is_guest_owner(owner_id) -> bool:
+    return isinstance(owner_id, str) and owner_id.startswith('guest:')
 
 
 def valid_subject(value) -> bool:

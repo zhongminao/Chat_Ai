@@ -8,7 +8,7 @@ from langgraph.graph import START, StateGraph
 from ...agentsessionstate import transitions
 from ...agentsessionstate.input import UserInput
 from ...core.cancellation import ExecutionContext
-from .nodes import TurnContext, TurnState, finalize, model_round, prepare_turn, tool_batch
+from .nodes import TurnContext, TurnContinuation, TurnState, finalize, model_round, prepare_turn, tool_batch
 
 if TYPE_CHECKING:
     from ...core.agent_runtime import AgentRuntime
@@ -27,12 +27,18 @@ _TURN_GRAPH = (
 )
 
 
-def run_turn(agent: AgentRuntime, prompt: str | UserInput, context: ExecutionContext) -> str:
+def run_turn(agent: AgentRuntime, prompt: str | UserInput | TurnContinuation, context: ExecutionContext) -> str:
+    initial: TurnState
+    if isinstance(prompt, TurnContinuation):
+        initial = {"stream_recovery_used": True, "recovering": True,
+                   "restrict_tools": prompt.dispatched_tools, "dispatched_tools": prompt.dispatched_tools}
+    else:
+        initial = {"prompt": prompt}
     # Each round uses at most two nodes. Leave room for turn setup and the
     # explicit round-limit error; do not let LangGraph's default cap end the turn.
     _TURN_GRAPH.invoke(
-        {"prompt": prompt},
-        {"recursion_limit": 2 * agent.max_rounds + 4},
+        initial,
+        {"recursion_limit": 2 * agent.max_rounds + 6},
         context=TurnContext(agent, context),
     )
     return transitions.execution(agent.state)["answer"]

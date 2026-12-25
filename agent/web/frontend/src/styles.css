@@ -69,6 +69,8 @@ button { -webkit-tap-highlight-color: transparent; }
 .message-list { display: flex; flex-direction: column; gap: 24px; width: min(820px, 100%); padding: 32px 30px; margin: 0 auto; }
 .message { font-size: 15px; line-height: 1.8; overflow-wrap: anywhere; }
 .message-content { white-space: pre-wrap; }
+.message-preview { display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden; }
+.message-disclosure { margin-top: 4px; padding: 4px 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; text-decoration: underline; }
 .message.user { align-self: flex-end; max-width: 80%; background: #edf2fb; border-radius: 18px; padding: 10px 16px; line-height: 1.65; }
 .message.assistant { align-self: flex-start; width: 100%; padding: 0 2px; }
 .empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; flex: 1; padding: 40px 24px; color: #8c9097; font-size: 13px; text-align: center; }

@@ -17,7 +17,7 @@ export function ExecutionSteps({ items, sessionId, images = [], waitingCallIds =
   disclosures: DisclosureState;
 }) {
   if (!items.length) return null;
-  const waiting = (item: ToolItem) => item.status === 'running' && waitingCallIds.includes(callId(item));
+  const waiting = (item: ToolItem) => (item.status === 'pending' || item.status === 'running') && waitingCallIds.includes(callId(item));
   const latest = [...items].reverse().find(item => item.status === 'running') ?? items[items.length - 1];
   const failed = toolFailed(latest);
   const latestStatus = failed ? '出错' : waiting(latest) ? '等待审批' : toolStatus[latest.status];

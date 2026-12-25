@@ -9,6 +9,7 @@ export interface TabTitleState {
   ready: boolean;
   busy: boolean;
   sending: boolean;
+  modelStatus?: string | null;
   waitingApproval: boolean;
   waitingQuestion: boolean;
   error: string | null;
@@ -22,6 +23,7 @@ export function getTabTitle(state: TabTitleState): string {
   else if (!state.selected) status = state.error ? '❌ 出错' : state.sending ? '⏳ 正在发送' : '○ 新会话';
   else if (!state.connected) status = state.error ? '❌ 出错' : '⚠ 连接中';
   else if (!state.ready) status = state.error ? '❌ 出错' : '⏳ 正在恢复';
+  else if (state.busy && state.modelStatus) status = `⏳ ${state.modelStatus}`;
   else if (state.waitingApproval) status = '🔔 等待审批';
   else if (state.waitingQuestion) status = '🔔 等待回答';
   else if (state.busy || state.sending) status = '⏳ 执行中';
@@ -33,7 +35,7 @@ export function getTabTitle(state: TabTitleState): string {
     for (const events of [state.history, state.live]) {
       for (let i = events.length - 1; i >= 0; i--) {
         const event = events[i];
-        if (['turn.started', 'turn.completed', 'turn.failed', 'turn.cancelled'].includes(event.type)) {
+        if (['turn.started', 'turn.resumed', 'turn.completed', 'turn.failed', 'turn.cancelled'].includes(event.type)) {
           if (!latest || event.seq > latest.seq) latest = event;
           break;
         }

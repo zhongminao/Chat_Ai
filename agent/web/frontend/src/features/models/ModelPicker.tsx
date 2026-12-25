@@ -23,7 +23,7 @@ export function ModelPicker({ groups, model, disabled, refreshing, error, onRefr
   const hasModels = visibleGroups.length > 0;
   const option = visibleGroups.find(group => group.provider === model?.provider)?.models.find(item => item.id === model?.name && item.enabled);
   const display = !hasModels ? refreshing ? '正在加载模型列表…' : '无可用模型'
-    : option ? modelLabel(option) : model?.name ?? '选择模型';
+    : option ? modelLabel(option) : model ? `${model.name}（不可用）` : '选择模型';
   const levels = option?.reasoning_efforts ?? [];
   const currentEffort = model?.provider === 'deepseek' && model.thinking === 'disabled' ? 'none' : model?.reasoning_effort;
   const effort = [currentEffort, option?.default_reasoning_effort]
@@ -70,7 +70,9 @@ export function ModelPicker({ groups, model, disabled, refreshing, error, onRefr
       <Icon name="refresh" size={14} />
     </button>}
     {open && <div ref={panel} id="model-options" className={`model-options${page === 'effort' ? ' effort-panel' : ''}`} role="group" aria-label="选择模型" aria-busy={refreshing}>
-      {error && <div className="model-feedback model-error" role="alert">刷新模型列表失败：{error}。{visibleGroups.length ? '请刷新网页重试。' : '请点击刷新重试。'}</div>}
+      {visibleGroups.length > 0 && page === 'models' && <button type="button" className="model-option"
+        disabled={refreshing} onClick={() => void onRefresh()}>{refreshing ? '正在刷新模型列表…' : '刷新模型列表'}</button>}
+      {error && <div className="model-feedback model-error" role="alert">刷新模型列表失败：{error}。请点击刷新重试。</div>}
       {!visibleGroups.length && <div className="model-feedback" role="status">
         {refreshing ? '正在加载模型列表…' : '无可用模型'}
       </div>}

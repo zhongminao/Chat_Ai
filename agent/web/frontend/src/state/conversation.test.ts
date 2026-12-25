@@ -583,3 +583,36 @@ describe('interactive questions', () => {
     expect(view.items[1]).toMatchObject({ kind: 'question', status: 'cancelled' });
   });
 });
+
+it('preserves the original transcript through recovery, failure, and same-turn resume replay', () => {
+  const time = 1_800_000_000_000_000_000;
+  const interrupted: AgentEvent = { seq: 6, type: 'model.interrupted', runId: 'run', round: 0, answer: 'partial', reason: 'stream_interrupted' };
+  const recovering: AgentEvent = { seq: 7, type: 'model.recovering', runId: 'run', round: 0 };
+  const recoveringStart: AgentEvent = { ...modelStart, seq: 8, time };
+  const failure: AgentEvent = { seq: 9, type: 'turn.failed', runId: 'run', recoverable: true, reason: 'disconnected' };
+  const resumed: AgentEvent = { seq: 10, type: 'turn.resumed', runId: 'run', failedSeq: 9 };
+  const inFlight = [start, modelStart, text, requested, completed, interrupted, recovering, recoveringStart];
+  let view = replay(inFlight, initialState(8, true));
+  expect(view.modelActivity).toEqual({ recovering: true });
+  view = reduce(view, { type: 'events', events: [failure] });
+  expect(view.recoverable).toEqual({ seq: 9, runId: 'run', reason: 'disconnected' });
+  expect(view.busy).toBe(false);
+  const snapshot = [...inFlight, failure, resumed];
+  view = replay(snapshot, { ...initialState(10, true), runId: 'run' });
+  expect(view.recoverable).toBeNull();
+  expect(view.error).toBeNull();
+  expect(view.runId).toBe('run');
+  expect(view.items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ role: 'user', content: 'hello' }),
+    expect.objectContaining({ role: 'assistant', content: 'partial' }),
+    expect.objectContaining({ kind: 'tool', status: 'completed', result: 'found' }),
+  ]));
+  view = reduce(view, { type: 'events', events: [
+    { ...recovering, seq: 11 }, { ...recoveringStart, seq: 12 },
+    { seq: 13, time, type: 'model.progress', runId: 'run', round: 0 },
+    { ...text, seq: 14, time, text: 'continued' },
+  ] });
+  expect(view.modelActivity).toEqual({ recovering: false, at: time });
+  expect(view.items.filter(item => item.kind === 'text' && item.role === 'user')).toHaveLength(1);
+  expect(view.items.at(-1)).toMatchObject({ role: 'assistant', content: 'continued' });
+});

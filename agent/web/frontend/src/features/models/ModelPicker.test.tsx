@@ -80,13 +80,14 @@ describe('model list refresh display', () => {
     expect(html).not.toContain('model-refresh');
   });
 
-  it.each([null, 'network error'])('hides refresh when models are available (error: %s)', error => {
+  it.each([null, 'network error'])('offers refresh inside the menu when models are available (error: %s)', error => {
     const html = renderToStaticMarkup(<ModelPicker {...props} error={error} groups={[
       { provider: 'local', displayName: 'Local', models: [{ id: 'qwen', name: 'Qwen', enabled: true }] },
     ]} />);
     expect(html).toContain('Qwen');
     expect(html).not.toContain('model-refresh');
-    expect(html).not.toContain('请点击刷新重试');
+    expect(html).toContain('>刷新模型列表</button>');
+    expect(html.includes('请点击刷新重试')).toBe(error !== null);
   });
 
   it('shows a disabled refresh button while loading an empty list', () => {

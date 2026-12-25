@@ -38,7 +38,7 @@ vi.mock('react', () => ({
   },
 }));
 vi.mock('../../api/client', async original => ({ ...await original<typeof import('../../api/client')>(),
-  api: { history: vi.fn(), send: vi.fn(), guide: vi.fn(), withdrawGuidance: vi.fn(), expediteGuidance: vi.fn() } }));
+  api: { history: vi.fn(), send: vi.fn(), resume: vi.fn(), guide: vi.fn(), withdrawGuidance: vi.fn(), expediteGuidance: vi.fn() } }));
 vi.mock('../../api/events', () => ({ SessionStream: class {
   setTargets(targets: Map<string, StreamTarget>) { hooks.targets = targets; }
   stop() { hooks.targets.clear(); }
@@ -237,4 +237,28 @@ it('treats an already-delivered urgent request as silent synchronization', async
   expect(render('one').guidance).toEqual([]);
   expect(render('one').error).toBeNull();
   expect(render('one').guidanceActions?.has('g')).toBe(false);
+});
+
+
+it('uses run id and failed sequence once and waits for the journal before clearing a resumable failure', async () => {
+  vi.mocked(api.resume).mockResolvedValue({ accepted: true });
+  render('one'); await Promise.resolve(); render('one');
+  const target = initialize('one', 2, true);
+  target.ready(2);
+  target.events([{ seq: 3, type: 'turn.failed', runId: 'run-one', recoverable: true, reason: 'disconnected' }]);
+  const failed = render('one');
+  expect(failed.recoverable?.seq).toBe(3);
+  expect(await failed.resume()).toBe(true);
+  const accepted = render('one');
+  expect(accepted.error).toBe('disconnected');
+  expect(accepted.pending).toBe('resume');
+  expect(await accepted.resume()).toBe(false);
+  expect(api.resume).toHaveBeenCalledExactlyOnceWith('one', 'run-one', 3);
+  expect(api.send).not.toHaveBeenCalled();
+  target.events([{ seq: 4, type: 'turn.resumed', runId: 'run-one', failedSeq: 3 }]);
+  const resumed = render('one');
+  expect(resumed.busy).toBe(true);
+  expect(resumed.error).toBeNull();
+  expect(resumed.recoverable).toBeNull();
+  expect(resumed.pending).toBeNull();
 });

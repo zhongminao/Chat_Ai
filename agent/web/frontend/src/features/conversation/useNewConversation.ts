@@ -8,8 +8,8 @@ import { errorMessage } from './useConversation';
 
 /** One tab-local draft; a failed first send reuses its already-created session. */
 export function useNewConversation(onSent: (id: string) => void,
-  sendTo: (id: string, text: string, images: string[], files: string[]) => boolean, defaultModel: Model | null = null, groups: ModelGroup[] = [], sandbox = false) {
-  const session = useRef<string | null>(null);
+  sendTo: (id: string, text: string, images: string[], files: string[]) => boolean, defaultModel: Model | null = null, groups: ModelGroup[] = [], sandbox = false, textOnly = false) {
+  const session = useRef<Awaited<ReturnType<typeof api.createSession>> | null>(null);
   const pending = useRef(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -23,10 +23,13 @@ export function useNewConversation(onSent: (id: string) => void,
     if (pending.current) return false;
     pending.current = true; setSending(true); setError(null);
     try {
-      session.current ??= (await api.createSession()).id;
-      const id = session.current;
-      if (model) await api.switchModel(id, model.provider, model.name, ...(model.reasoning_effort ? [model.reasoning_effort] as const : []));
-      await api.accessMode(id, accessMode);
+      session.current ??= await api.createSession();
+      const { id, model: createdModel } = session.current;
+      const sameDefault = createdModel.provider === defaultModel?.provider && createdModel.name === defaultModel?.name;
+      // A background refresh may change the server default since this draft was displayed.
+      const choice = selectedModel ?? (sameDefault && preferred ? { ...createdModel, reasoning_effort: preferred } : null);
+      if (choice) await api.switchModel(id, choice.provider, choice.name, choice.reasoning_effort);
+      if (!textOnly) await api.accessMode(id, accessMode);
       const attachments = await uploadNewConversationAttachments(id, imageIds, fileIds);
       sendTo(id, text, attachments.images, attachments.files);
       if (!sandbox) clearTextDraftIfUnchanged(null, text);

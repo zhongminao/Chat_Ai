@@ -1,8 +1,8 @@
-import { useState, type ReactNode } from 'react';
-import type { SessionSummary } from '../../api/types';
+import { SettingsDialog } from '../accounts/SettingsDialog';
+import type { EnterpriseIdentity, SessionSummary } from '../../api/types';
 import { Icon } from '../../ui/Icon';
 import { SessionRow } from './SessionRow';
-import { groupArchivedSessions } from './archiveGroups';
+import { ArchivedSessions } from './ArchivedSessions';
 
 interface Props {
   sessions: SessionSummary[];
@@ -20,25 +20,23 @@ interface Props {
   onCreate?: () => void;
   onDelete: (id: string) => void;
   onClose: () => void;
-  footer?: ReactNode;
+  account?: EnterpriseIdentity;
+  error?: string | null;
 }
 
 export function SessionSidebar(props: Props) {
-  const [archiveOpen, setArchiveOpen] = useState(false);
-  const [archiveDates, setArchiveDates] = useState<Record<string, boolean>>({});
   const roots = props.sessions.filter(session => !session.parent_session_id && !session.empty);
   const active = roots.filter(session => !session.archived).sort((a, b) => b.updatedAt - a.updatedAt);
   const pinned = active.filter(session => session.pinned);
   const history = active.filter(session => !session.pinned);
   const archived = roots.filter(session => session.archived);
-  const archiveGroups = groupArchivedSessions(archived);
   const selectedRoot = props.sessions.find(session => session.id === props.selected)?.parent_session_id ?? props.selected;
-  const row = (session: SessionSummary) => <SessionRow key={session.id} session={session}
+  const row = (session: SessionSummary, onSelect = props.onSelect) => <SessionRow key={session.id} session={session}
     running={session.id === props.selected ? props.activeBusy : undefined}
     readThrough={props.readThrough?.[session.id]} syncedThrough={props.syncedThrough ? props.syncedThrough[session.id] ?? 0 : undefined}
     selected={session.id === selectedRoot} busy={props.busy} deleting={props.deleting}
     updating={props.updating} onUpdate={props.onUpdate}
-    onSelect={props.onSelect} onDelete={props.onDelete} />;
+    onSelect={onSelect} onDelete={props.onDelete} />;
 
   return <>
     {props.open && <button className="sidebar-backdrop" aria-label="关闭会话列表" onClick={props.onClose} />}
@@ -53,38 +51,20 @@ export function SessionSidebar(props: Props) {
         {props.loading && <p className="muted sidebar-empty">加载中…</p>}
         {pinned.length > 0 && <section className="session-group" aria-label="置顶会话">
           <div className="sidebar-label">置顶会话</div>
-          <nav aria-label="置顶会话列表">{pinned.map(row)}</nav>
+          <nav aria-label="置顶会话列表">{pinned.map(session => row(session))}</nav>
         </section>}
         <section className="session-group" aria-label="历史会话">
           <div className="sidebar-label">历史会话</div>
           <nav aria-label="历史会话列表">
             {!props.loading && !history.length && <p className="muted sidebar-empty">暂无历史会话</p>}
-            {history.map(row)}
+            {history.map(session => row(session))}
           </nav>
         </section>
       </div>
-      <section className={`session-archive ${archiveOpen ? 'is-open' : ''}`} aria-label="归档会话">
-        <button className="archive-toggle" aria-expanded={archiveOpen} aria-controls="archived-sessions"
-          onClick={() => setArchiveOpen(value => !value)}>
-          <Icon name="archive" size={17} /><span>归档会话</span><span className="archive-count">{archived.length}</span>
-          <Icon name="down" size={14} />
-        </button>
-        {archiveOpen && <nav id="archived-sessions" className="session-list archive-list" aria-label="归档会话列表">
-          {!archived.length && <p className="muted sidebar-empty">暂无归档会话</p>}
-          {archiveGroups.map((group, index) => {
-            const expanded = archiveDates[group.date] ?? index === 0;
-            const listId = `archive-date-${group.date}`;
-            return <section className="archive-date" key={group.date} aria-label={group.date}>
-              <button className="archive-date-toggle" aria-expanded={expanded} aria-controls={listId}
-                onClick={() => setArchiveDates(value => ({ ...value, [group.date]: !expanded }))}>
-                <Icon name="down" size={12} /><span>{group.date}</span><span className="archive-count">{group.sessions.length}</span>
-              </button>
-              {expanded && <div id={listId}>{group.sessions.map(row)}</div>}
-            </section>;
-          })}
-        </nav>}
-      </section>
-      {props.footer}
+      <SettingsDialog account={props.account} archiveCount={archived.length} renderArchive={close =>
+        <ArchivedSessions sessions={archived} error={props.error} renderRow={session => row(session, id => {
+          close(); props.onSelect(id);
+        })} />} />
     </aside>
   </>;
 }

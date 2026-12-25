@@ -142,6 +142,20 @@ describe('connection failures', () => {
     expect(one.error).not.toHaveBeenCalled();
   });
 
+  it('times out an unfinished handshake without failing other initialized sessions', () => {
+    const one = target(0), two = target(0);
+    stream.setTargets(new Map([['one', one], ['two', two]])); vi.advanceTimersByTime(0);
+    const source = latest();
+    source.onopen?.();
+    source.emit('one', initial('one', 0, 0)); source.emit('one', ready(0));
+    source.emit('two', initial('two', 0, 0));
+    vi.advanceTimersByTime(30_000);
+    expect(two.error).toHaveBeenCalledExactlyOnceWith('会话连接超时，请检查网络或服务后重新打开会话');
+    expect(one.error).not.toHaveBeenCalled();
+    source.emit('one', delta(1)); vi.advanceTimersByTime(32);
+    expect(one.events).toHaveBeenCalledExactlyOnceWith([delta(1)]);
+  });
+
   it('reports invalid stream responses instead of retrying them', () => {
     const one = target(0);
     stream.setTargets(new Map([['one', one]])); vi.advanceTimersByTime(0);

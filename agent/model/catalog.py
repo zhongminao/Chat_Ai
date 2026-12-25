@@ -38,6 +38,8 @@ class ModelCatalog:
     def read_config(self) -> dict:
         data = yaml.safe_load(self.path.read_text(encoding="utf-8")) or {}
         return {"providers": data.get("providers", {}), "discovered": {},
+                "restrict_models": data.get("restrict_models", False),
+                "fallback_providers": data.get("fallback_providers"),
                 "default_provider": os.getenv("CHAT_AI_DEFAULT_PROVIDER") or data.get("default_provider", "deepseek")}
 
     @property
@@ -70,10 +72,17 @@ class ModelCatalog:
                 options[key] = discovered[key]
         return options
 
+    def allows(self, provider_name: str, model_name: str) -> bool:
+        provider = self.providers.get(provider_name)
+        return (provider is not None
+                and (not self._state["restrict_models"] or model_name in provider.get("models", {}))
+                and self.model_options(provider_name, model_name).get("enabled", True) is not False)
+
     def models_for(self, provider_name: str) -> list[dict[str, Any]]:
         # Only API discoveries are selectable; manual overrides never imply availability.
-        return [options for item in self._state["discovered"].get(provider_name, [])
-                if (options := self.model_options(provider_name, item["id"])).get("enabled", True)]
+        return [self.model_options(provider_name, item["id"])
+                for item in self._state["discovered"].get(provider_name, [])
+                if self.allows(provider_name, item["id"])]
 
     def reasoning_efforts(self, provider_name: str, model_name: str) -> list[str]:
         if self.providers.get(provider_name, {}).get("adapter", provider_name) not in {"gpt", "deepseek"}:
@@ -93,8 +102,8 @@ class ModelCatalog:
             raise ValueError(f"unknown model: {provider_name}/{model_name}")
         # Keep historical/default identities resolvable even while a service is offline.
         entry = self.model_options(provider_name, model_name)
-        if entry.get("enabled", True) is False:
-            raise ValueError(f"model disabled: {provider_name}/{model_name}")
+        if not self.allows(provider_name, model_name):
+            raise ValueError(f"model not allowed: {provider_name}/{model_name}")
         levels = self.reasoning_efforts(provider_name, model_name)
         if reasoning_effort is not None and reasoning_effort not in levels:
             raise ValueError(f"unsupported reasoning effort: {provider_name}/{model_name}")
@@ -123,6 +132,13 @@ class ModelCatalog:
                           self.providers.get(self.default_provider, {}).get("default_model"))
             if configured in available:
                 return self.resolve(*configured)
+            fallbacks = self._state["fallback_providers"]
+            if fallbacks is not None:
+                for provider in fallbacks:
+                    candidate = (provider, self.providers.get(provider, {}).get("default_model"))
+                    if candidate in available:
+                        return self.resolve(*candidate)
+                return self.default()
             local = [item for item in available if item[0].startswith("local-")]
             if local or available:
                 return self.resolve(*random.choice(local or available))
@@ -155,6 +171,8 @@ class ModelCatalog:
         return isinstance(modalities, list) and "video" in modalities
 
     def get_binding(self, target: ModelTarget) -> tuple[Any, Any]:
+        if self._state["restrict_models"] and not self.allows(target.provider, target.name):
+            raise ValueError(f"model not allowed: {target.provider}/{target.name}")
         provider = self.providers[target.provider]
         env_name = provider.get("api_key_env")
         api_key = os.getenv(env_name) if env_name else None

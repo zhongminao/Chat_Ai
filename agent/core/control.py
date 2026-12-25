@@ -6,11 +6,33 @@ from uuid import uuid4
 from .cancellation import CancellationToken
 
 
+class StepCancellation(CancellationToken):
+    """An Agent step retains its first cancellation cause; runner tokens stay unchanged."""
+
+    def __init__(self):
+        super().__init__()
+        self._reason_lock = Lock()
+        self._reason: str | None = None
+
+    def request_cancel(self, reason: str = "cancelled"):
+        with self._reason_lock:
+            if self._reason is None:
+                self._reason = reason
+            return super().request_cancel()
+
+    def cancel(self, reason: str = "cancelled") -> None:
+        self.request_cancel(reason)()
+
+    @property
+    def reason(self) -> str | None:
+        return self._reason if self.is_cancelled() else None
+
+
 @dataclass
 class Step:
     id: str
     phase: str
-    token: CancellationToken
+    token: StepCancellation
     tool: dict | None = None
 
 
@@ -55,7 +77,7 @@ class ExecutionControl:
     def start_step(self, phase: str) -> Step:
         with self._lock:
             tool = self._pending.pop(0) if phase == "tool" else None
-            self._step = Step(uuid4().hex, phase, CancellationToken(), tool)
+            self._step = Step(uuid4().hex, phase, StepCancellation(), tool)
             return self._step
 
     def end_step(self, step: Step) -> None:
@@ -71,7 +93,7 @@ class ExecutionControl:
                              "current_tool": step.tool if step else None,
                              "pending_tools": self._pending})
 
-    def interrupt_target(self, expected: str | None) -> tuple[str, CancellationToken | None]:
+    def interrupt_target(self, expected: str | None) -> tuple[str, StepCancellation | None]:
         with self._lock:
             step = self._step
             if not step or (expected is not None and step.id != expected):

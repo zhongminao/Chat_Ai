@@ -65,54 +65,7 @@ class McpClient:
     ) -> types.CallToolResult:
         server, tool = self.tools[name]
         url = self.servers[server]
-        loop = asyncio.new_event_loop()
-        result: dict[str, Any] = {}
-        failure: list[BaseException] = []
-        completed = threading.Event()
-        task_box: dict[str, asyncio.Task] = {}
-
-        def cancel_task() -> None:
-            def cancel() -> None:
-                task = task_box.get("task")
-                if task:
-                    task.cancel()
-            try:
-                loop.call_soon_threadsafe(cancel)
-            except RuntimeError:
-                pass
-
-        def run() -> None:
-            asyncio.set_event_loop(loop)
-            try:
-                with asyncio.Runner(loop_factory=lambda: loop):
-                    task_box["task"] = loop.create_task(
-                        self._call(url, tool, arguments, context)
-                    )
-                    result["value"] = loop.run_until_complete(task_box["task"])
-            except BaseException as exc:
-                failure.append(exc)
-            finally:
-                completed.set()
-
-        worker = threading.Thread(target=run, daemon=True)
-        worker.start()
-        remove_callback = (
-            context.cancellation.add_callback(cancel_task)
-            if context else lambda: None
-        )
-        try:
-            while not completed.wait(0.1):
-                if context:
-                    context.cancellation.raise_if_cancelled()
-            if context:
-                context.cancellation.raise_if_cancelled()
-            if failure:
-                raise failure[0]
-            return result["value"]
-        except RunCancelled:
-            raise
-        finally:
-            remove_callback()
+        return run_tool(lambda: self._call(url, tool, arguments, context), context)
 
     @staticmethod
     async def _call(url: str, tool: str, arguments: dict[str, Any], context: ExecutionContext | None):
@@ -126,3 +79,52 @@ class McpClient:
                     context.cancellation.raise_if_cancelled()
                 return result
 
+
+def run_tool(request, context: ExecutionContext | None):
+    """Run an async MCP tool in a worker tied to the active cancellation scope."""
+    loop = asyncio.new_event_loop()
+    result: dict[str, Any] = {}
+    failure: list[BaseException] = []
+    completed = threading.Event()
+    task_box: dict[str, asyncio.Task] = {}
+
+    def cancel_task() -> None:
+        def cancel() -> None:
+            task = task_box.get("task")
+            if task:
+                task.cancel()
+        try:
+            loop.call_soon_threadsafe(cancel)
+        except RuntimeError:
+            pass
+
+    def run() -> None:
+        asyncio.set_event_loop(loop)
+        try:
+            with asyncio.Runner(loop_factory=lambda: loop):
+                task_box["task"] = loop.create_task(request())
+                result["value"] = loop.run_until_complete(task_box["task"])
+        except BaseException as exc:
+            failure.append(exc)
+        finally:
+            completed.set()
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    remove_callback = (
+        context.cancellation.add_callback(cancel_task)
+        if context else lambda: None
+    )
+    try:
+        while not completed.wait(0.1):
+            if context:
+                context.cancellation.raise_if_cancelled()
+        if context:
+            context.cancellation.raise_if_cancelled()
+        if failure:
+            raise failure[0]
+        return result["value"]
+    except RunCancelled:
+        raise
+    finally:
+        remove_callback()

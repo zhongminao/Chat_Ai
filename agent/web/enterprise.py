@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from ..enterprise.accounts import AccountConflict
+from ..enterprise.accounts import AccountConflict, Guest
 from ..enterprise.settings import valid_subject
 
 
@@ -37,12 +37,16 @@ def current_account(request: Request):
         return None
     secret = _single_header(request, 'x-chat-ai-proxy-secret')
     subject = _single_header(request, 'x-chat-ai-oidc-subject')
-    if (not secret.isascii() or not compare_digest(secret, accounts.settings.proxy_secret)
-            or not valid_subject(subject)):
+    guest = request.scope.get('state', {}).get('enterprise_guest') if accounts.settings.guests else None
+    trusted_subject = (secret.isascii() and compare_digest(secret, accounts.settings.proxy_secret)
+                       and valid_subject(subject))
+    if not trusted_subject and not (isinstance(guest, Guest) and guest.active()):
         raise HTTPException(401, 'Sign-in required')
     if request.method not in {'GET', 'HEAD', 'OPTIONS'}:
         if _single_header(request, 'origin') != accounts.settings.origin:
             raise HTTPException(403, 'Origin not allowed')
+    if not trusted_subject:
+        return {'id': guest.id, 'name': '游客', 'role': 'guest', 'guest': guest}
     account = accounts.find(subject)
     if not account or not account['active']:
         raise HTTPException(403, 'Account access denied')
@@ -58,7 +62,7 @@ def stream_authorizer(request: Request, account: Account):
     accounts = _account_service(request)
 
     async def allowed():
-        return await asyncio.to_thread(accounts.still_active, account['id'], account['generation'])
+        return await asyncio.to_thread(accounts.authorized, account)
 
     return allowed
 
@@ -67,6 +71,11 @@ def guard_session(request: Request, account: Account):
     if account and (identifier := request.path_params.get('session_id')) is not None:
         if not request.app.state.session_store.owns(identifier, account['id']):
             raise HTTPException(404, 'Session not found')
+
+
+def forbid_guest(account: Account):
+    if account and account['role'] == 'guest':
+        raise HTTPException(403, 'Not available to guests')
 
 
 def admin_account(account: Account):
@@ -84,7 +93,7 @@ def account_info(request: Request, response: Response, account: Account):
     response.headers['Cache-Control'] = 'no-store'
     if account is None:
         return {'mode': 'local'}
-    return {'mode': 'enterprise', 'execution_enabled': _account_service(request).settings.sandbox is not None,
+    return {'mode': 'enterprise', 'tools_enabled': account['role'] != 'guest' and _account_service(request).settings.sandbox is not None,
             **{key: account[key] for key in ('id', 'name', 'role')}}
 
 

@@ -38,7 +38,7 @@ beforeEach(() => {
     removeItem: (key: string) => { store.delete(key); },
   });
   writeTextDraft(null, 'draft');
-  vi.mocked(api.createSession).mockResolvedValue({ id: 'real' });
+  vi.mocked(api.createSession).mockResolvedValue({ id: 'real', model: { provider: 'gpt', name: 'gpt-6.2-sol' } });
   vi.mocked(uploadNewConversationAttachments).mockResolvedValue({ images: ['uploaded-image'], files: ['uploaded-file'] });
 });
 afterEach(() => { writeTextDraft(null, ''); vi.unstubAllGlobals(); });
@@ -47,6 +47,7 @@ describe('first send from a local conversation draft', () => {
   it('restores the preferred effort for a fresh draft and sends it to the session', async () => {
     const model = { provider: 'gpt', name: 'sol', reasoning_effort: 'high' };
     vi.stubGlobal('localStorage', { getItem: () => 'low' });
+    vi.mocked(api.createSession).mockResolvedValueOnce({ id: 'real', model });
     hooks.index = 0;
     const draft = useNewConversation(onSent, sendTo, model, [{ provider: 'gpt', displayName: 'GPT',
       models: [{ id: 'sol', name: 'Sol', enabled: true, reasoning_efforts: ['low', 'high'] }] }]);
@@ -61,7 +62,7 @@ describe('first send from a local conversation draft', () => {
     expect(render(defaultModel).model).toEqual(defaultModel);
     expect(api.createSession).not.toHaveBeenCalled();
     await render(defaultModel).send('draft', [], []);
-    expect(api.switchModel).toHaveBeenCalledExactlyOnceWith('real', 'gpt', 'gpt-6.1-sol');
+    expect(api.switchModel).not.toHaveBeenCalled();
     await render(defaultModel).selectModel('other', 'chosen');
     expect(render(defaultModel).model).toEqual({ provider: 'other', name: 'chosen' });
   });
@@ -96,7 +97,7 @@ describe('first send from a local conversation draft', () => {
     await render().selectModel('provider', 'model');
     render().setAccessMode('audit');
     await render().send('draft', [], []);
-    expect(api.switchModel).toHaveBeenCalledExactlyOnceWith('real', 'provider', 'model');
+    expect(api.switchModel).toHaveBeenCalledExactlyOnceWith('real', 'provider', 'model', undefined);
     expect(api.accessMode).toHaveBeenCalledExactlyOnceWith('real', 'audit');
     expect(vi.mocked(api.createSession).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(api.switchModel).mock.invocationCallOrder[0]);
     expect(vi.mocked(api.accessMode).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(uploadNewConversationAttachments).mock.invocationCallOrder[0]);

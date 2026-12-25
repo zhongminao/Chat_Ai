@@ -5,7 +5,8 @@ import json
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 
-from .protocol import ModelChunk, ToolCallDelta
+from .http_client import ModelHttpClient
+from .protocol import ModelChunk, ModelStreamInterrupted, ToolCallDelta
 from .request_messages import request_messages
 from .stream_guard import ModelStreamGuard
 
@@ -146,8 +147,8 @@ class _Call:
             raise RuntimeError("Responses function-call deltas disagree with completed arguments")
         try:
             decoded = json.loads(arguments, parse_constant=_reject_non_json_constant)
-        except (ValueError, RecursionError) as exc:
-            raise RuntimeError("Responses returned invalid function-call arguments") from exc
+        except (ValueError, RecursionError):
+            raise RuntimeError("Responses returned invalid function-call arguments") from None
         if not isinstance(decoded, dict):
             raise RuntimeError("Responses function-call arguments are not a JSON object")
         return arguments
@@ -194,7 +195,7 @@ def _parse_events(events: Iterable[dict]) -> Iterator[ModelChunk]:
             if text := event.get("delta"):
                 displayed.add((event.get("output_index", 0), event.get("content_index", 0)))
                 yield ModelChunk(content=text)
-        elif kind == "response.reasoning_summary_text.delta":
+        elif kind in {"response.reasoning_summary_text.delta", "response.reasoning_text.delta"}:
             if text := event.get("delta"):
                 yield ModelChunk(reasoning=text)
         elif kind in {"response.output_item.added", "response.output_item.done"}:
@@ -209,6 +210,8 @@ def _parse_events(events: Iterable[dict]) -> Iterator[ModelChunk]:
                 guard.check(ToolCallDelta(index=index, id=call.call_id or "", name=call.name or "",
                                           arguments=initial))
                 call.initial = initial
+                if initial.strip():
+                    yield ModelChunk(parameter_progress=True)
             else:
                 if item.get("status") not in (None, "completed"):
                     raise RuntimeError("Responses returned an incomplete function call")
@@ -221,6 +224,8 @@ def _parse_events(events: Iterable[dict]) -> Iterator[ModelChunk]:
                 delta = event["delta"]
                 guard.check(ToolCallDelta(index=index, arguments=delta))
                 call.fragments.append(delta)
+                if delta.strip():
+                    yield ModelChunk(parameter_progress=True)
             else:
                 call.record_final(event.get("arguments"))
         elif kind == "response.completed":
@@ -247,7 +252,7 @@ def _parse_events(events: Iterable[dict]) -> Iterator[ModelChunk]:
         elif kind in {"response.failed", "response.incomplete", "response.cancelled",
                       "response.error", "error"}:
             raise RuntimeError(f"Responses stream did not complete ({kind})")
-    raise RuntimeError("Responses stream ended without response.completed")
+    raise ModelStreamInterrupted("Responses stream ended without response.completed")
 
 
 def stream(client, model: str, messages: list[dict], tools: list[dict], provider,
@@ -255,6 +260,9 @@ def stream(client, model: str, messages: list[dict], tools: list[dict], provider
            read_videos: bool = False) -> Iterator[ModelChunk]:
     options = build_request_options(model, messages, tools, provider, images=images,
                                     read_images=read_images, files=files, read_videos=read_videos)
+    if isinstance(client, ModelHttpClient):
+        yield from client.stream_responses(options, context, parse=_parse_events)
+        return
     response = client.stream_responses(options, context)
     try:
         yield from _parse_events(response)

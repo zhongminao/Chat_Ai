@@ -10,6 +10,11 @@ import httpx
 import uvicorn
 import yaml
 
+if __package__:
+    from .stream_observability import GatewayStreamTiming, request_id
+else:
+    from stream_observability import GatewayStreamTiming, request_id
+
 
 HOP_HEADERS = {b"connection", b"keep-alive", b"proxy-authenticate",
                b"proxy-authorization", b"te", b"trailer", b"transfer-encoding", b"upgrade"}
@@ -135,6 +140,41 @@ class Gateway:
         if not ((method == "GET" and endpoint == "models") or (method == "POST" and (generation or legacy_responses))):
             await error(404, "Unsupported model gateway route")
             return
+        timing = (GatewayStreamTiming("responses" if endpoint == "responses" else "chat_completions",
+                                      request_id(scope.get("headers", ()))) if method == "POST" else None)
+        if timing is None:
+            await self._proxy(scope, receive, send, name, endpoint, provider)
+            return
+
+        async def send_measured(message):
+            try:
+                await send(message)
+            except OSError:
+                timing.outcome = "downstream_error"
+                raise OSError("Model stream downstream send failed") from None
+            except Exception:
+                # Protocol/server errors can include raw header or body data.
+                timing.outcome = "downstream_error"
+                raise RuntimeError("Model stream downstream send failed") from None
+            if message["type"] == "http.response.start":
+                timing.downstream_status = message["status"]
+            elif message["type"] == "http.response.body":
+                timing.downstream.record(len(message.get("body", b"")))
+                timing.downstream_complete = not message.get("more_body", False)
+
+        try:
+            await self._proxy(scope, receive, send_measured, name, endpoint, provider, timing)
+        except Exception:
+            if timing.outcome is None:
+                timing.outcome = "internal_error"
+            raise
+        finally:
+            timing.report()
+
+    async def _proxy(self, scope, receive, send, name, endpoint, provider, timing=None):
+        async def error(status, message):
+            await send_json(send, status, {"error": {"message": message, "type": "gateway_error"}})
+
         key_env = provider.get("api_key_env")
         model_keys = (provider.get("api_key_env_by_model", {})
                       if endpoint in {"chat/completions", "responses"} else {})
@@ -185,6 +225,8 @@ class Gateway:
             started = False
             try:
                 async with self.client.stream(scope["method"], url, headers=headers, content=bytes(body)) as response:
+                    if timing is not None:
+                        timing.upstream_status = response.status_code
                     excluded = HOP_HEADERS | {
                         item.strip().lower()
                         for key, value in response.headers.raw if key.lower() == b"connection"
@@ -209,17 +251,31 @@ class Gateway:
                                 "headers": response_headers})
                     started = True
                     async for chunk in response.aiter_raw():
+                        if timing is not None:
+                            timing.upstream.record(len(chunk))
                         await send({"type": "http.response.body", "body": chunk, "more_body": True})
                     await send({"type": "http.response.body", "body": b""})
             except httpx.PoolTimeout:
-                logging.getLogger("gateway").warning("%s upstream PoolTimeout", name)
+                if timing is None:
+                    logging.getLogger("gateway").warning("%s upstream PoolTimeout", name)
+                elif timing.outcome is None:
+                    timing.outcome = "pool_timeout"
                 if started:
+                    if timing is not None:
+                        raise httpx.PoolTimeout("Model stream connection failed") from None
                     raise
                 await error(503, f"Model provider {name} is busy; try again later")
             except httpx.HTTPError as exc:
                 # Never log prompts, response bodies, Authorization or exception details.
-                logging.getLogger("gateway").warning("%s upstream %s", name, type(exc).__name__)
+                if timing is None:
+                    logging.getLogger("gateway").warning("%s upstream %s", name, type(exc).__name__)
+                elif timing.outcome is None:
+                    timing.outcome = "upstream_timeout" if isinstance(exc, httpx.TimeoutException) else "upstream_error"
                 if started:
+                    if timing is not None:
+                        # Uvicorn logs re-raised ASGI errors. Keep the failure and
+                        # its type, but strip peer-controlled details and URL.
+                        raise type(exc)("Model stream connection failed") from None
                     raise
                 await error(504 if isinstance(exc, httpx.TimeoutException) else 502,
                             f"Model provider {name} connection failed")
@@ -256,7 +312,7 @@ def main():
     if host != "127.0.0.1":
         raise ValueError("cloud gateway must remain loopback-only")
     uvicorn.run(Gateway(config["providers"]), host=host, port=int(config.get("port", 18101)),
-                proxy_headers=False, log_level="info")
+                proxy_headers=False, access_log=False, log_level="info")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 export type AccountRole = 'admin' | 'member';
-export type EnterpriseIdentity = { mode: 'enterprise'; id: string; name: string; role: AccountRole; execution_enabled?: boolean };
+export type EnterpriseIdentity = { mode: 'enterprise'; id: string; name: string; role: AccountRole | 'guest'; tools_enabled?: boolean };
 export type AccountIdentity = { mode: 'local' } | EnterpriseIdentity;
-export type Account = Omit<EnterpriseIdentity, 'mode' | 'execution_enabled'> & { active: boolean };
+export type Account = Pick<EnterpriseIdentity, 'id' | 'name'> & { role: AccountRole; active: boolean };
 export type AccountInvite = { subject: string; name: string; role: AccountRole };
 
 export interface SessionSummary {
@@ -116,12 +116,15 @@ interface EventEnvelope { seq: number; runId?: string; time?: number }
 export type AgentEvent = EventEnvelope & (
   | { type: 'turn.started'; prompt: string; clientMessageId?: string; images?: ImageAsset[]; videos?: string[]; currentTime?: string }
   | ({ type: 'guidance.queued' | 'guidance.applied' } & PendingGuidance)
+  | { type: 'turn.resumed'; runId: string; failedSeq: number }
   | { type: 'guidance.undelivered' | 'guidance.withdrawn' | 'guidance.urgent'; messageId: string }
   | { type: 'mailbox.notified'; messageIds: string[] }
   | { type: 'mailbox.correction'; messageId: string; senderId: string; content: string }
-  | { type: 'model.started'; round: number }
-  | { type: 'model.interrupted'; round: number; answer: string }
+  | { type: 'model.started'; round?: number }
+  | { type: 'model.progress' | 'model.recovering'; round?: number }
+  | { type: 'model.interrupted'; round: number; answer: string; reason?: string }
   | { type: 'message.delta'; text: string; round: number }
+  | { type: 'tool.started'; callId: string; tool: string }
   | { type: 'tool.requested'; callId: string; tool: string; arguments: unknown }
   | { type: 'question.requested'; questionId: string; callId: string; question: string; options: QuestionOption[] }
   | { type: 'question.answered'; questionId: string; callId: string; answer: QuestionAnswer }
@@ -139,9 +142,9 @@ export type AgentEvent = EventEnvelope & (
   | { type: 'context.compaction.cancelled'; compactionId: string }
   | { type: 'turn.completed'; answer?: string }
   | { type: 'turn.cancelled'; answer?: string }
-  | { type: 'turn.failed'; reason: string }
+  | { type: 'turn.failed'; reason: string; recoverable?: boolean }
   | { type: 'error'; message: string; reason?: string }
   | { type: 'model.completed'; round?: number }
   | { type: 'reasoning.delta'; text?: string; round?: number }
-  | { type: 'tool_call.delta' }
+  | { type: 'tool_call.generating' | 'tool_call.delta' }
 );

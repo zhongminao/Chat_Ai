@@ -8,6 +8,8 @@ const paths = {
   refresh: 'M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.6-2L20 8M4 16l2.3 3A7 7 0 0 0 17.9 17',
   more: 'M5 12h.01M12 12h.01M19 12h.01',
   pin: 'm9 3 6 0-1 6 4 4H6l4-4-1-6ZM12 13v8',
+  settings: 'M4 7h4m4 0h8M4 17h8m4 0h4M12 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm4 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z',
+  account: 'M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2Z',
   archive: 'M3 3h18v5H3ZM5 8v13h14V8M10 12h4',
   plus: 'M12 5v14M5 12h14',
   edit: 'm15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15l-1 6Z',

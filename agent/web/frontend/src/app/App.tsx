@@ -4,6 +4,7 @@ import { useSessions } from '../features/sessions/useSessions';
 import { SessionSidebar } from '../features/sessions/SessionSidebar';
 import { useNewConversation } from '../features/conversation/useNewConversation';
 import { useConversation } from '../features/conversation/useConversation';
+import { useModelStatus } from '../features/conversation/useModelStatus';
 import { MessageList } from '../features/conversation/MessageList';
 import { Composer } from '../features/conversation/Composer';
 import { Icon } from '../ui/Icon';
@@ -13,7 +14,6 @@ import { AgentTabs } from '../features/sessions/AgentTabs';
 import { useApprovals } from '../features/approvals/useApprovals';
 import { ApprovalPanel } from '../features/approvals/ApprovalPanel';
 import { AccountGate } from '../features/accounts/AccountGate';
-import { EnterpriseAccount } from '../features/accounts/EnterpriseAccount';
 import type { EnterpriseIdentity } from '../api/types';
 
 export function App() {
@@ -23,10 +23,10 @@ export function App() {
 
 function Workspace({ account }: { account?: EnterpriseIdentity }) {
   const sessions = useSessions();
-  const historyOnly = Boolean(account && account.execution_enabled !== true);
-  const approvals = useApprovals(historyOnly ? null : sessions.selected);
+  const textOnly = Boolean(account && account.tools_enabled !== true);
+  const approvals = useApprovals(textOnly ? null : sessions.selected);
   const conversation = useConversation(sessions.selected, sessions.sessions, () => { void sessions.refresh(); });
-  const newConversation = useNewConversation(id => { sessions.select(id); void sessions.refresh(); }, conversation.sendTo, sessions.defaultModel, sessions.models, Boolean(account));
+  const newConversation = useNewConversation(id => { sessions.select(id); void sessions.refresh(); }, conversation.sendTo, sessions.defaultModel, sessions.models, Boolean(account), textOnly);
   const isDraft = sessions.selected === null;
   const draftSending = isDraft && newConversation.sending;
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -39,13 +39,15 @@ function Workspace({ account }: { account?: EnterpriseIdentity }) {
   const processes = useBackgroundProcesses(mainId);
   const hasHeader = hasChildAgents || processes.items.length > 0;
   const readOnly = Boolean(current?.parent_session_id || conversation.session?.parent_session_id);
-  const error = sessions.error || (isDraft ? newConversation.error : conversation.error || approvals.error);
+  const canResume = !readOnly && !conversation.busy && conversation.recoverable !== null;
+  const error = sessions.error || (isDraft ? newConversation.error : conversation.error || conversation.recoverable?.reason || approvals.error);
+  const modelStatus = useModelStatus(conversation.busy ? conversation.modelActivity : null);
   const waitingCallIds = (approvals.snapshot?.pending ?? []).filter(item => item.sessionId === sessions.selected).map(item => item.callId);
   const waitingQuestion = conversation.items.some(item => item.kind === 'question' && item.status === 'pending');
   useTabTitle({
     selected: sessions.selected, title: current?.title, loading: sessions.loading,
     connected: conversation.connected, ready: conversation.ready, busy: conversation.busy,
-    sending: draftSending, waitingApproval: waitingCallIds.length > 0, waitingQuestion,
+    sending: draftSending, modelStatus, waitingApproval: waitingCallIds.length > 0, waitingQuestion,
     error, history: conversation.history, live: conversation.live,
   });
 
@@ -56,8 +58,8 @@ function Workspace({ account }: { account?: EnterpriseIdentity }) {
       updating={sessions.updating} onUpdate={sessions.update} readThrough={conversation.readThrough} syncedThrough={conversation.confirmed}
       activeBusy={conversation.ready ? conversation.busy : undefined}
       onClose={closeSidebar} onSelect={id => { sessions.select(id); setSidebarOpen(false); }}
-      footer={account && <EnterpriseAccount account={account} />}
-      onCreate={historyOnly ? undefined : () => { sessions.select(null); setSidebarOpen(false); }} onDelete={id => { void sessions.remove(id).then(removed => { if (removed) conversation.clearOutbox(id); }); }} />
+      account={account} error={sessions.error}
+      onCreate={() => { sessions.select(null); setSidebarOpen(false); }} onDelete={id => { void sessions.remove(id).then(removed => { if (removed) conversation.clearOutbox(id); }); }} />
     <main className={`workspace${hasHeader ? "" : " no-agent-header"}`}>
       <div className="workspace-top">
         <header className="workspace-header" hidden={!hasHeader}>
@@ -70,22 +72,22 @@ function Workspace({ account }: { account?: EnterpriseIdentity }) {
         {!hasHeader && <button className="icon-button sidebar-open sidebar-open-no-header" aria-label="打开会话列表" aria-controls="session-sidebar"
           onClick={openSidebar}><Icon name="menu" /></button>}
         {error && <div className="error-banner" role="alert"><span>{error}</span>
+          {canResume && <button type="button" disabled={!conversation.ready || Boolean(conversation.pending)}
+            onClick={() => { void conversation.resume(); }}>继续本轮</button>}
           {!isDraft && conversation.error && !conversation.ready && <button onClick={conversation.retryHistory}>重新打开会话</button>}
           {sessions.error && <button onClick={sessions.retry}>重试</button>}
           {sessions.error && sessions.selected && <button className="icon-button" aria-label="关闭错误提示" onClick={sessions.clearError}><Icon name="close" size={16} /></button>}
         </div>}
       </div>
-      <MessageList key={`messages:${sessions.selected ?? 'empty'}`} items={conversation.items} outbox={historyOnly ? undefined : conversation.outbox} onRetry={historyOnly ? undefined : conversation.retryMessage}
-        busy={conversation.busy && (conversation.execution !== null || conversation.outbox.length === 0)} assistantId={conversation.assistantId}
+      <MessageList key={`messages:${sessions.selected ?? 'empty'}`} items={conversation.items} outbox={conversation.outbox} onRetry={conversation.retryMessage}
+        busy={conversation.busy && (conversation.execution !== null || conversation.outbox.length === 0)} assistantId={conversation.assistantId} modelStatus={modelStatus}
         waitingCallIds={waitingCallIds} hasMore={conversation.hasMore} loadingMore={conversation.loadingMore}
         historyError={conversation.historyError} onLoadMore={() => { void conversation.loadMore(); }} revision={conversation.revision}
-        sessionId={sessions.selected} images={conversation.images} canAnswer={!historyOnly && conversation.ready && conversation.connected}
-        loading={sessions.loading || Boolean(sessions.selected && !conversation.ready && !conversation.error && !conversation.items.length)}
-        historyOnly={historyOnly}
-        footer={historyOnly ? <p className="account-preview" role="status">企业预览：暂不支持执行 Agent 或发送消息。</p> :
-          <Composer key={`composer:${sessions.selected ?? 'empty'}`} ready={isDraft ? !sessions.loading : conversation.ready} connected={isDraft || conversation.connected}
+        sessionId={sessions.selected} images={conversation.images} canAnswer={!textOnly && conversation.ready && conversation.connected}
+        loading={sessions.loading || Boolean(sessions.selected && !conversation.historyLoaded && !conversation.error)}
+        footer={<Composer key={`composer:${sessions.selected ?? 'empty'}`} ready={isDraft ? !sessions.loading : conversation.ready} connected={isDraft || conversation.connected}
             connectionFailed={!isDraft && conversation.connectionFailed}
-            accessMode={isDraft ? newConversation.accessMode : approvals.snapshot?.mode ?? 'audit'}
+            textOnly={textOnly} accessMode={isDraft ? newConversation.accessMode : approvals.snapshot?.mode ?? 'audit'}
             accessDisabled={isDraft ? draftSending : !approvals.snapshot || approvals.pending || Boolean(approvals.snapshot.pending.length)}
             onAccessChange={isDraft ? newConversation.setAccessMode : approvals.setMode}
             approvals={<ApprovalPanel requests={approvals.snapshot?.pending ?? []} sessionId={sessions.selected}

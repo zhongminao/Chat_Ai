@@ -2,6 +2,10 @@ from dataclasses import dataclass
 from typing import Any
 
 
+class ModelStreamInterrupted(RuntimeError):
+    """A transport stopped or closed without the protocol's completion signal."""
+
+
 @dataclass(frozen=True)
 class ToolCallDelta:
     index: int = 0
@@ -27,3 +31,5 @@ class ModelChunk:
     tool_deltas: tuple[ToolCallDelta, ...] = ()
     finish_reason: str | None = None
     usage: dict[str, Any] | None = None
+    # Responses buffers parameters until completion; this marker never carries a call.
+    parameter_progress: bool = False

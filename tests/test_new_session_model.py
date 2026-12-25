@@ -88,7 +88,7 @@ class NewSessionModelTests(unittest.TestCase):
         from agent.web import app as web
 
         async def startup():
-            app = SimpleNamespace(state=SimpleNamespace())
+            app = SimpleNamespace(state=SimpleNamespace(accounts=None))
             with patch.object(web, 'registry', SimpleNamespace(catalog=self.catalog)), \
                  patch.object(web, 'refresh_catalog') as refresh:
                 async with web.lifespan(app):

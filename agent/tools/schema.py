@@ -195,13 +195,22 @@ class ToolCallAssembler:
         call["name"] += str(function.get("name") or "")
         call["arguments"] += str(function.get("arguments") or "")
 
-    def finish(self) -> list[ToolCall]:
+    def finish(self, *, strict: bool = False) -> list[ToolCall]:
+        def reject_constant(value: str) -> None:
+            raise ValueError("Non-JSON numeric constant")
+
         result = []
         for index in sorted(self.calls):
             raw = self.calls[index]
-            result.append(ToolCall(
-                id=raw["id"] or f"call_{index}",
-                name=raw["name"],
-                arguments=json.loads(raw["arguments"] or "{}"),
-            ))
+            if strict:
+                try:
+                    arguments = json.loads(raw["arguments"], parse_constant=reject_constant)
+                except (ValueError, RecursionError):
+                    raise RuntimeError("Model returned invalid tool-call arguments; no tools in this batch were executed.") from None
+                if not isinstance(arguments, dict) or not raw["name"].strip():
+                    raise RuntimeError("Model returned a malformed tool call; no tools in this batch were executed.")
+            else:
+                # Preserve historical replay of tool calls accepted before strict validation.
+                arguments = json.loads(raw["arguments"] or "{}")
+            result.append(ToolCall(raw["id"] or f"call_{index}", raw["name"], arguments))
         return result

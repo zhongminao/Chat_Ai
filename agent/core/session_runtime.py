@@ -16,7 +16,9 @@ from ..storage.web_messages import WebMessageReceipts, message_fingerprint
 from ..agentsessionstate.commands import SwitchModel
 from ..agentsessionstate.state import AgentState, StateUpdate
 from ..agentsessionstate import transitions
+from ..workflows.turn.nodes import TurnContinuation, TurnStreamInterrupted
 from ..enterprise.sandbox import Sandbox, WORKSPACE
+from ..enterprise.settings import is_guest_owner
 from ..tools.approval import ApprovalGate
 from ..tools.processes import ProcessSessions
 from ..tools.questions import QuestionGate
@@ -36,11 +38,12 @@ class SessionRuntime:
         self.bus = EventBus()
         self.session = registry.store.open(session_id, self.bus.publish)
         self.session.workspace.mkdir(exist_ok=True)
+        self.meta = registry.store.metadata(session_id)
         enterprise = registry.config.enterprise
-        self.sandbox = Sandbox(enterprise.sandbox, session_id, self.session.directory) if enterprise and enterprise.sandbox else None
+        settings = enterprise.sandbox if enterprise and not is_guest_owner(self.meta.get("owner_id")) else None
+        self.sandbox = Sandbox(settings, session_id, self.session.directory) if settings else None
         self.processes = self.sandbox or ProcessSessions(self.session.workspace)
         self.tool_workspace = WORKSPACE if enterprise else self.session.workspace
-        self.meta = registry.store.metadata(session_id)
         records = self.session.events.read()
         self.parent_session_id = self.meta.get("parent_session_id")
         self.task_input = next((e["prompt"] for e in reversed(records) if e["type"] == "turn.started"), None)
@@ -97,8 +100,6 @@ class SessionRuntime:
 
     @property
     def agent(self):
-        if not self.registry.execution_enabled:
-            raise RuntimeError('Isolated execution is not available in this pilot')
         with self._agent_lock:
             if self._agent is None:
                 self._agent = build_agent(self)
@@ -110,12 +111,11 @@ class SessionRuntime:
         self.start(self.agent.prepare_input(content))
 
     def enqueue_web(self, identifier: str, content: str, images: list[str], files: list[str], *, account=None) -> dict:
-        if not self.registry.execution_enabled:
-            raise RuntimeError('Isolated execution is not available in this pilot')
         fingerprint = message_fingerprint(content, images, files)
         with self.lock:
-            if self.sandbox and (not account or account['id'] != self.meta.get('owner_id') or
-                                 not self.registry.accounts.still_active(account['id'], account['generation'])):
+            accounts = self.registry.accounts
+            if accounts and (not account or account['id'] != self.meta.get('owner_id') or
+                             not accounts.authorized(account)):
                 raise PermissionError('Account access denied')
             if receipt := self._web_receipts.find(identifier):
                 return self._web_ack(identifier, fingerprint, receipt)
@@ -134,6 +134,41 @@ class SessionRuntime:
             self.start(value)
             self._active_web_message_id = identifier
             return {"accepted": True, "client_message_id": identifier}
+
+    def resume_web(self, run_id: str, failed_seq: int, *, account=None, admit=None) -> dict:
+        with self.lock:
+            accounts = self.registry.accounts
+            if accounts and (not account or account['id'] != self.meta.get('owner_id') or
+                             not accounts.authorized(account)):
+                raise PermissionError('Account access denied')
+            if self.parent_session_id:
+                raise SessionBusy('子会话只供查看')
+            log = self.session.events
+            sequence, latest = log.view_snapshot()
+            resumed = latest.get('turn.resumed', {})
+            if resumed.get('runId') == run_id and resumed.get('failedSeq') == failed_seq:
+                return {'accepted': True}
+            failed = latest.get('turn.failed', {})
+            boundary = max(latest.get(kind, {}).get('seq', 0) for kind in
+                           ('turn.started', 'turn.resumed', 'turn.completed', 'turn.cancelled'))
+            if (failed.get('seq') != failed_seq or failed.get('runId') != run_id
+                    or not failed.get('recoverable') or failed_seq <= boundary):
+                # An ACK can be lost across a restart or after a later manual resume.
+                if resumed.get('seq', 0) > failed_seq and any(
+                        event['type'] == 'turn.resumed' and event.get('runId') == run_id
+                        and event.get('failedSeq') == failed_seq
+                        for event in log.read(failed_seq, through=sequence)):
+                    return {'accepted': True}
+                raise SessionBusy('该轮次已经变更，无法继续这次中断')
+            if self.closed or self.busy:
+                raise SessionBusy('会话已关闭或正在运行')
+            if admit:
+                admit()
+            continuation = TurnContinuation(run_id, failed['round'], failed['dispatchedTools'])
+            log.append('turn.resumed', runId=run_id, failedSeq=failed_seq)
+            self._active_account = account
+            self._queue_turn(continuation, run_id=run_id)
+            return {'accepted': True}
 
     def _web_ack(self, identifier: str, fingerprint: str, receipt: Row) -> dict:
         if receipt["fingerprint"] != fingerprint:
@@ -189,7 +224,7 @@ class SessionRuntime:
             # tool admission, model completion, input delivery and halt. Callbacks
             # run outside this lock: some acquire the watch condition.
             action, token = self.control.interrupt_target(None)
-            notify = token.request_cancel() if token else None
+            notify = token.request_cancel("urgent_guidance") if token else None
         if notify:
             notify()
         if action == 'wake_watch':
@@ -227,19 +262,23 @@ class SessionRuntime:
             self._wake_watch()
 
     def start(self, content):
-        if not self.registry.execution_enabled:
-            raise RuntimeError('Isolated execution is not available in this pilot')
         task_input = normalize_input(content).text if self.parent_session_id else None
         with self.lock:
             if self.closed or self.busy:
                 raise SessionBusy("This session is closed or already running")
-            self.control.clear_stop()
-            self.submitting = False
-            self.steering.run_id = None
-            self.steering.begin()
-            self.busy = True
+            if self.registry.accounts and not self._active_account:
+                raise RuntimeError("Enterprise sessions must start through an authenticated Web account")
             self.task_input = task_input
-            self.queue.put(content)
+            self._queue_turn(content)
+
+    def _queue_turn(self, content, *, run_id=None):
+        # Called with the session lock, including while publishing a resume.
+        self.control.clear_stop()
+        self.submitting = False
+        self.steering.run_id = run_id
+        self.steering.begin()
+        self.busy = True
+        self.queue.put(content)
 
     def stop(self) -> bool:
         with self.lock:
@@ -290,29 +329,37 @@ class SessionRuntime:
                 finally:
                     self.queue.task_done()
                 return
+            failure = None
             try:
-                if self.sandbox:
+                if self.registry.accounts:
                     with self.lock:
                         account = self._active_account
-                    if (not account or not self.registry.accounts.still_active(account['id'], account['generation'])
-                            or self.control.stopped):
-                        raise PermissionError('Account or sandbox turn is no longer active')
-                    self.sandbox.prepare()
+                    if not account or not self.registry.accounts.authorized(account):
+                        raise PermissionError('Account or turn is no longer active')
                 self.agent.run(content)
             except Exception as exc:
-                with self.lock:
-                    self.steering.close()
-                    self.session.events.append("turn.failed", reason=str(exc))
+                failure = exc
             finally:
                 try:
-                    if self.parent_session_id:
-                        self.registry.finished(self)
-                finally:
                     with self.lock:
+                        run_id = self.steering.run_id
                         self.steering.close()
                         self.steering.run_id = None
                         self.busy = False
                         self._active_web_message_id = None
                         self._active_account = None
                         self.submitting = False
+                        if failure is not None:
+                            fields = {'runId': run_id} if run_id else {}
+                            if isinstance(failure, TurnStreamInterrupted) and not self.parent_session_id:
+                                continuation = failure.continuation
+                                fields.update(recoverable=True, round=continuation.round,
+                                              dispatchedTools=continuation.dispatched_tools)
+                            reason = str(failure)
+                            if fields.get("recoverable"):
+                                reason += "可以继续本轮，无需重发消息。"
+                            self.session.events.append("turn.failed", reason=reason, **fields)
+                    if self.parent_session_id:
+                        self.registry.finished(self)
+                finally:
                     self.queue.task_done()

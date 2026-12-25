@@ -7,6 +7,8 @@
 | CPU | `bge-embedding.service` | `127.0.0.1:8778` | 日常语义检索、索引更新；每批最多 4 条 |
 | GPU | `bge-embedding-gpu.service` | `127.0.0.1:18778` | 按需批量更新索引；每批最多 32 条 |
 
+上表是仓库提供的 unit 模板默认值，不代表实际部署。宿主机若把 CUDA unit 设为常驻并让它接管 `8778`，不要同时启用 CPU unit；`/health` 的 `device` 是实际设备。本机 `zhong` 的现行配置见日用工作树 `skills/project/chat_ai/references/databases_and_search.md`。
+
 两个 unit 都使用 `~/mydisk/miniconda3/envs/py313/bin/python`。默认权重目录为 `~/mydisk/models/bge-m3`，可用 `BGE_EMBED_MODEL_DIR` 覆盖。目录需要包含本地模型、分词器文件和 `source-revision.txt`；启动不会从网络下载权重。
 
 ## 查看状态与就绪情况
@@ -21,12 +23,10 @@ curl --noproxy '*' -fsS --max-time 5 http://127.0.0.1:8778/health
 
 ## 更新 Skill 索引
 
-在待更新的 Chat AI 工作树根目录执行。已安装 CPU unit 但未运行时，可按需用 `systemctl --user start bge-embedding.service` 启动，等 `/health` 就绪再构建；不需要改开机自启设置。
+在待更新的 Chat AI 工作树根目录执行本机 Skill 更新脚本。它复用已经就绪的配置端点，不切换或停止服务。可选 `--gpu` 或 `--cpu` 用于检查端点的设备类型；`--embed-url` 可指定非默认端点。
 
 ```bash
-bash skills/tools/update-skill-index/scripts/update_index.sh --cpu
+bash skills/tools/update-skill-index/scripts/update_index.sh
 ```
-
-大量片段需要编码时，可改用 `--gpu`。脚本会临时启动 GPU unit，结束后停止它；默认至少需要 6,144 MiB 空闲显存，不会为腾显存停止其他模型。启动失败时查看 `journalctl --user -u bge-embedding-gpu.service`，或改用 CPU。
 
 构建成功后原子替换 `storage_dir/skill_index.sqlite3`，不会修改会话数据库。BGE 不在线时，已有索引仍可做 BM25 关键词检索；常规向量索引更新则需要可用的 `/embed` 端点。索引机制和配置见[项目 README](../../README.md#skill-的发现使用与权限)。

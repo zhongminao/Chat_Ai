@@ -2,6 +2,7 @@
 import copy
 import json
 import unittest
+from types import SimpleNamespace as NS
 from unittest.mock import Mock
 
 from agent.agentsessionstate import context_compaction
@@ -28,7 +29,7 @@ class RuntimeNoticeTests(unittest.TestCase):
 
     def send(self, messages, provider, **kwargs):
         client = Mock()
-        client.stream.return_value = (chunk for chunk in ())
+        client.stream.return_value = (chunk for chunk in [NS(choices=[NS(delta=NS(), finish_reason="stop")])])
         list(stream(client, "test", messages, [], provider, **kwargs))
         return client.stream.call_args.args[0]
 

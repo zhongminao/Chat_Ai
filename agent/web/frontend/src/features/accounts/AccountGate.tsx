@@ -21,7 +21,7 @@ export function AccountGate({ children }: { children: (account: AccountIdentity)
     api.account(abort.signal).then(value => {
       if (abort.signal.aborted) return;
       if (value?.mode === 'local' || (value?.mode === 'enterprise' && typeof value.id === 'string' &&
-        typeof value.name === 'string' && (value.role === 'admin' || value.role === 'member'))) {
+        typeof value.name === 'string' && (value.role === 'admin' || value.role === 'member' || value.role === 'guest'))) {
         setAccount(value);
       } else setAccount({ mode: 'error' });
     }).catch(error => {
@@ -38,8 +38,8 @@ export function AccountGate({ children }: { children: (account: AccountIdentity)
       <h1 id="account-gate-title">chat_ai</h1>
       {account.mode === 'loading' && <p role="status">正在检查登录状态…</p>}
       {account.mode === 'signed-out' && <>
-        <p>请使用组织账号登录企业工作区。</p>
-        <a className="account-button primary" href={SIGN_IN}>使用组织账号登录</a>
+        <p>请登录企业工作区。</p>
+        <a className="account-button primary" href={SIGN_IN}>登录</a>
       </>}
       {account.mode === 'denied' && <>
         <p role="alert">当前账号没有访问权限。请联系管理员，或退出后使用其他账号登录。</p>

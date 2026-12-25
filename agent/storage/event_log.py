@@ -19,7 +19,8 @@ from .database import Database
 
 # Only the fields needed for initializing a session view. In particular, do
 # not retain turn.completed's (potentially large) answer in every index.
-_VIEW_FIELDS = {'turn.started': (), 'turn.completed': (), 'turn.failed': (), 'turn.cancelled': (),
+_VIEW_FIELDS = {'turn.started': (), 'turn.resumed': ('runId', 'failedSeq'), 'turn.completed': (),
+                'turn.failed': ('runId', 'recoverable', 'round', 'dispatchedTools'), 'turn.cancelled': (),
                 'model.changed': ('new', 'modelRouteExplicit'), 'context.measured': ('usedTokens', 'limitTokens', 'estimated')}
 
 
@@ -154,7 +155,7 @@ class EventLog:
                 # Report submission is followed by completion in the same turn.
                 status = 'submitted' if status == 'submitted' else 'idle'
             else:
-                status = {'turn.started': 'running', 'report.submitted': 'submitted',
+                status = {'turn.started': 'running', 'turn.resumed': 'running', 'report.submitted': 'submitted',
                           'turn.failed': 'failed', 'turn.cancelled': 'cancelled'}.get(event_type, status)
             # A journal cursor, not an event count: user edits, model changes,
             # uploads and internal/tool events must not trigger unread badges.
@@ -258,9 +259,13 @@ class EventLog:
         except FileNotFoundError:
             self._missing()
 
-    def read(self, after: int = 0, *, through: int | None = None) -> list[dict[str, Any]]:
+    def iter_records(self, after: int = 0, *, through: int | None = None):
+        """Stream records under the read lock; close the iterator if stopping early."""
         try:
             with self._locked() as file:
-                return list(self._iter(file, after=after, through=through))
+                yield from self._iter(file, after=after, through=through)
         except FileNotFoundError:
             self._missing()
+
+    def read(self, after: int = 0, *, through: int | None = None) -> list[dict[str, Any]]:
+        return list(self.iter_records(after, through=through))

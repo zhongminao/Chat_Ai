@@ -31,6 +31,8 @@ function accountRequest(signal?: AbortSignal): RequestInit {
 }
 
 export const api = {
+  searchArchives: (query: string, signal: AbortSignal) =>
+    request<{ ids: string[] }>('/api/archives/search', { ...post({ query }), ...accountRequest(signal) }),
   account: (signal?: AbortSignal) => request<AccountIdentity>('/api/account', accountRequest(signal)),
   accounts: (signal?: AbortSignal) => request<{ accounts: Account[] }>('/api/accounts', accountRequest(signal)),
   inviteAccount: ({ subject, name, role }: AccountInvite) =>
@@ -49,8 +51,9 @@ export const api = {
   processes: (id: string, signal?: AbortSignal) => request<{ processes: BackgroundProcess[] }>(`${sessionPath(id)}/processes`, { signal }),
   stopProcess: (id: string, processId: string) => request<{ stopped: boolean }>(
     `${sessionPath(id)}/processes/${encodeURIComponent(processId)}/stop`, post()),
-  models: (signal?: AbortSignal) => request<{ models: ModelGroup[]; defaultModel: Model }>('/api/models', { signal }),
-  createSession: () => request<{ id: string }>('/api/sessions', post()),
+  models: (signal?: AbortSignal, refresh = false) => request<{ models: ModelGroup[]; defaultModel: Model }>(
+    refresh ? '/api/models?refresh=true' : '/api/models', { signal, cache: 'no-store' }),
+  createSession: () => request<{ id: string; model: Model }>('/api/sessions', post()),
   deleteSession: (id: string) => request<{ deleted: boolean }>(sessionPath(id), { method: 'DELETE' }),
   updateSession: (id: string, changes: { title?: string; pinned?: boolean; archived?: boolean }) => request<{ id: string; title?: string; pinned?: boolean; archived?: boolean; archivedAt?: number | null }>(
     sessionPath(id), { ...post(changes), method: 'PATCH' },
@@ -59,6 +62,9 @@ export const api = {
     request<{ accepted: boolean; started_seq?: number; interrupted?: true }>(`${sessionPath(id)}/messages`, {
       ...post({ content, images, files, client_message_id: messageId }), signal: AbortSignal.timeout(15_000),
     }),
+  resume: (id: string, runId: string, failedSeq: number) => request<{ accepted: boolean }>(`${sessionPath(id)}/resume`, {
+    ...post({ run_id: runId, failed_seq: failedSeq }), signal: AbortSignal.timeout(15_000),
+  }),
   guide: (id: string, messageId: string, runId: string, content: string, images: string[], files: string[]) =>
     request<{ accepted: boolean; queued_seq: number }>(`${sessionPath(id)}/guidance`, {
       ...post({ message_id: messageId, run_id: runId, content, images, files }), signal: AbortSignal.timeout(15_000),
@@ -90,5 +96,6 @@ export const api = {
   switchModel: (id: string, provider: string, model: string, reasoning_effort?: string) =>
     request<{ model: Model }>(`${sessionPath(id)}/model`, post({ provider, model, reasoning_effort })),
   history: (id: string, signal?: AbortSignal, before?: number, through?: number) => request<HistoryPage>(
-    `${sessionPath(id)}/history${before === undefined ? "" : `?before=${before}&through=${through}`}`, { signal }),
+    `${sessionPath(id)}/history${before === undefined ? "" : `?before=${before}&through=${through}`}`,
+    { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000) }),
 };

@@ -470,6 +470,7 @@ class CliTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(run.call_args.kwargs["host"], "127.0.0.1")
             self.assertEqual(run.call_args.kwargs["port"], 18101)
             self.assertFalse(run.call_args.kwargs["proxy_headers"])
+            self.assertFalse(run.call_args.kwargs["access_log"])
         finally:
             await app.client.aclose()
 

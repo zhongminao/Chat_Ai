@@ -14,6 +14,7 @@ from ..storage.files import FileStore
 from ..tools.router import ToolRouter
 from ..tools.schema import SUBMIT_SCHEMA
 from ..workflows.turn.graph import run_turn
+from ..workflows.turn.nodes import TurnContinuation
 from .cancellation import CancellationToken, ExecutionContext, RunCancelled
 from .control import ExecutionControl
 
@@ -41,6 +42,7 @@ class AgentRuntime:
         begin_submit,
         release_submit,
         tool_workspace=None,
+        text_only: bool = False,
     ):
         self.state = state
         self.control = control
@@ -54,8 +56,9 @@ class AgentRuntime:
         self.tools = tools
         self.system_template = system_template
         self.on_submit = on_submit
-        self.tools.submit = self._submit
-        self.tools.schemas.append(SUBMIT_SCHEMA)
+        if not text_only:
+            self.tools.submit = self._submit
+            self.tools.schemas.append(SUBMIT_SCHEMA)
 
         self.workspace = workspace
         self.tool_workspace = tool_workspace or workspace
@@ -94,12 +97,16 @@ class AgentRuntime:
 
     def run(
         self,
-        prompt: str | UserInput,
+        prompt: str | UserInput | TurnContinuation,
         context: ExecutionContext | None = None,
     ) -> str:
         own_token = context is None
         context = context or ExecutionContext(CancellationToken())
-        self.apply(transitions.start(self.state, uuid.uuid4().hex))
+        if isinstance(prompt, TurnContinuation):
+            self.apply(transitions.start(self.state, prompt.run_id))
+            self.apply(transitions.start_round(self.state, prompt.round))
+        else:
+            self.apply(transitions.start(self.state, uuid.uuid4().hex))
         self.control.bind(context.cancellation)
         try:
             return run_turn(self, prompt, context)

@@ -1,5 +1,7 @@
 """Allowlisted OIDC identities in the existing SQLite transaction boundary."""
+from dataclasses import dataclass
 import sqlite3
+from time import monotonic
 from uuid import uuid4
 
 from .settings import valid_subject
@@ -7,6 +9,15 @@ from .settings import valid_subject
 
 class AccountConflict(ValueError):
     pass
+
+
+@dataclass
+class Guest:
+    id: str
+    deadline: float
+
+    def active(self):
+        return self.deadline > monotonic()
 
 
 class Accounts:
@@ -34,6 +45,11 @@ class Accounts:
         with self.database.connect() as db:
             row = db.execute('SELECT id,name,role,active,generation FROM enterprise_accounts WHERE subject=?', (subject,)).fetchone()
         return self._view(row) if row else None
+
+    def authorized(self, account):
+        if guest := account.get('guest'):
+            return self.settings.guests and guest.active()
+        return self.still_active(account['id'], account['generation'])
 
     def still_active(self, identifier, generation):
         with self.database.connect() as db:
