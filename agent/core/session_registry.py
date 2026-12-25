@@ -7,6 +7,7 @@ from pathlib import Path
 from .monitor import Monitor
 from .session_runtime import SessionBusy, SessionRuntime
 from ..enterprise.accounts import Accounts
+from ..enterprise.settings import is_guest_owner
 from ..storage.session import SessionStore
 from ..storage.agent_to_agent_mailbox import AgentToAgentMailbox
 from ..storage import reports
@@ -34,6 +35,9 @@ class SessionRegistry:
     def get(self, session_id: str) -> SessionRuntime:
         with self.lock:
             if session_id not in self.items:
+                # A guest session is live only in the process that created it.
+                if self.accounts and is_guest_owner(self.store.metadata(session_id).get('owner_id')):
+                    raise FileNotFoundError(session_id)
                 self.items[session_id] = SessionRuntime(self, session_id)
             return self.items[session_id]
 
@@ -45,7 +49,9 @@ class SessionRegistry:
                 provider = self.catalog.providers.get(model["provider"], {})
                 if model["name"] in provider.get("restore_model_routes", {}):
                     metadata["modelRouteExplicit"] = True
-            return self.get(self.store.create(**metadata).id)
+            identifier = self.store.create(**metadata).id
+            self.items[identifier] = SessionRuntime(self, identifier)
+            return self.items[identifier]
 
     def monitor(self, session_id: str) -> Monitor:
         with self.lock:
@@ -204,6 +210,31 @@ class SessionRegistry:
             rt.stop()
             if rt.sandbox:
                 rt.sandbox.close()
+
+    def revoke_guest(self, owner_id):
+        if not is_guest_owner(owner_id):
+            raise ValueError('Only guest identities can be retired')
+        with self.lock:
+            runtimes = [(key, rt) for key, rt in self.items.items() if rt.meta.get('owner_id') == owner_id]
+            for _, rt in runtimes:
+                with rt.lock:
+                    if not rt.closed:
+                        rt.closed = True
+                        rt.queue.put(None)
+        for _, rt in runtimes:
+            rt.stop()
+        cleaned = True
+        for key, rt in runtimes:
+            rt.processes.close()
+            if rt.sandbox and rt.sandbox.uid is not None:
+                # The broker keeps its trusted UID when deletion fails; retry on the next sweep.
+                cleaned = False
+                continue
+            with self.lock:
+                if self.items.get(key) is rt:
+                    self.items.pop(key)
+                    self.monitors.pop(key, None)
+        return cleaned
 
     def close_processes(self):
         with self.lock:

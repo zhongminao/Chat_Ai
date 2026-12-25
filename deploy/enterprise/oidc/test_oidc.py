@@ -7,11 +7,12 @@ import warnings
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import monotonic, time
+from time import monotonic, sleep, time
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode
+from uuid import uuid4
 
 import httpx
 import jwt
@@ -23,7 +24,10 @@ from oauthlib.oauth2 import WebApplicationClient
 
 from agent.agentsessionstate.config import load
 from agent.core.session_registry import SessionRegistry
-from agent.enterprise.settings import EnterpriseSettings
+from agent.enterprise.settings import EnterpriseSettings, SandboxSettings
+from agent.enterprise.sandbox import Sandbox
+from agent.model.protocol import ModelChunk, ToolCallDelta
+from agent.tools.result import ToolResult
 from deploy.enterprise.oidc.gateway import FLOW_COOKIE, GUEST_COOKIE, SESSION_COOKIE, OIDCIngress, create_app
 from deploy.enterprise.oidc.provider import CALLBACK, Provider
 
@@ -127,7 +131,9 @@ class FakeIdP:
         return httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), trust_env=False, follow_redirects=False)
 
 
-class OIDCIntegrationTests(TestCase):
+class OIDCFixture(TestCase):
+    settings = SETTINGS
+
     def setUp(self):
         root = Path(self.enterContext(TemporaryDirectory(prefix='chat-ai-oidc-test-')))
         project = Path(__file__).resolve().parents[3]
@@ -138,7 +144,8 @@ class OIDCIntegrationTests(TestCase):
             'system_prompt_file': str(project / 'prompts/main_agent.md'),
             'child_system_prompt_file': str(project / 'prompts/child_agent.md'),
             'skill_search': {'embed_url': '', 'rerank_url': ''},
-            'enterprise': {'issuer': ISSUER, 'origin': ORIGIN, 'bootstrap_subject': ADMIN},
+            'enterprise': {'issuer': ISSUER, 'origin': ORIGIN, 'bootstrap_subject': ADMIN,
+                           'guests': self.settings.guests, **({'sandbox': vars(self.settings.sandbox)} if self.settings.sandbox else {})},
         }))
         self.env = self.enterContext(patch.dict('os.environ', {
             'CHAT_AI_CONFIG': str(config_path), 'CHAT_AI_ENTERPRISE_PROXY_SECRET': SETTINGS.proxy_secret,
@@ -163,7 +170,8 @@ class OIDCIntegrationTests(TestCase):
             await backend.app(scope, receive, send)
 
         self.provider = Provider(ISSUER, ORIGIN, CLIENT, CLIENT_SECRET)
-        self.gateway = OIDCIngress(target, SETTINGS, self.provider, client_factory=self.idp.http_client)
+        self.gateway = OIDCIngress(target, self.settings, self.provider, client_factory=self.idp.http_client,
+                                   revoke_guest=self.registry.revoke_guest)
         self.browser = self.enterContext(TestClient(self.gateway, base_url=ORIGIN, follow_redirects=False))
 
     def start(self, browser=None):
@@ -194,38 +202,7 @@ class OIDCIntegrationTests(TestCase):
         self.assertTrue(any(FLOW_COOKIE in line and 'Max-Age=0' in line for line in cookies))
         return browser.get('/api/account')
 
-    def test_guest_isolation_admin_login_and_fresh_guest_after_logout(self):
-        settings = replace(SETTINGS, guests=True)
-        self.backend.app.state.accounts.settings = settings
-        self.gateway.guests = {}
-        c = self.browser
-        origin = {'origin': ORIGIN}
-        forged = {'x-chat-ai-oidc-subject': ADMIN, 'x-chat-ai-proxy-secret': SETTINGS.proxy_secret}
-        self.assertEqual(c.get('/api/sessions', headers=forged).status_code, 401)
-        response = c.get('/api/account', headers=forged)
-        guest = response.json()
-        self.assertEqual(guest['role'], 'guest')
-        self.assertFalse(guest['tools_enabled'])
-        self.assertIn('HttpOnly', response.headers['set-cookie'])
-        token = c.cookies[GUEST_COOKIE]
-        self.assertEqual(c.get('/api/accounts').status_code, 403)
-        self.assertEqual(c.post('/api/sessions', headers={'origin': 'https://other.test'}).status_code, 401)
-        response = c.post('/api/sessions', headers=origin)
-        self.assertEqual(response.status_code, 200, response.text)
-        session = response.json()['id']
-        self.assertEqual(c.post(f'/api/sessions/{session}/access', headers=origin, json={'mode': 'full_access'}).status_code, 403)
-        self.assertEqual(c.post(f'/api/sessions/{session}/images', headers=origin, content=b'fake').status_code, 403)
-        self.assertEqual(c.post(f'/api/sessions/{session}/messages', headers=origin, content=b'x'*17000).status_code, 413)
-        self.assertEqual(c.get('/api/models').status_code, 200)
-        with TestClient(self.gateway, base_url=ORIGIN, follow_redirects=False) as other:
-            self.assertNotEqual(other.get('/api/account').json()['id'], guest['id'])
-            self.assertEqual(other.get(f'/api/sessions/{session}/history').status_code, 404)
-        self.assertEqual(self.login().json()['role'], 'admin')
-        self.assertEqual(c.get(f'/api/sessions/{session}/history').status_code, 404)
-        self.assertEqual(c.get('/oauth2/sign_out').status_code, 303)
-        self.assertEqual(c.get('/api/sessions', headers={'cookie': f'{GUEST_COOKIE}={token}'}).status_code, 401)
-        self.assertNotEqual(c.get('/api/account').json()['id'], guest['id'])
-
+class OIDCIntegrationTests(OIDCFixture):
     def test_real_redirect_cookies_headers_origin_and_logout(self):
         raw = [(b'x-chat-ai-proxy-secret', SETTINGS.proxy_secret.encode()), (b'X-Chat-Ai-Proxy-Secret', b'spoofed'),
                (b'x-chat-ai-oidc-subject', ADMIN.encode()), (b'X-Chat-Ai-Oidc-Subject', b'counterfeit'),
@@ -388,3 +365,140 @@ class OIDCIntegrationTests(TestCase):
             response = self.browser.get(self.start())
         self.assertEqual(response.status_code, 401)
         self.assertEqual(self.browser.get('/api/account').status_code, 401)
+
+
+class OIDCGuestSandboxTests(OIDCFixture):
+    settings = replace(SETTINGS, guests=True, sandbox=SandboxSettings(
+        'local.example/sandbox@sha256:' + 'a' * 64, '/test/broker'))
+
+    def setUp(self):
+        self.enterContext(patch('deploy.enterprise.oidc.gateway.GUEST_SWEEP_SECONDS', .02))
+        super().setUp()
+
+    def wait_retired(self, session):
+        until = monotonic() + 2
+        while session in self.registry.items and monotonic() < until:
+            sleep(.01)
+        self.assertNotIn(session, self.registry.items)
+        self.assertTrue(self.registry.store.path(session).is_dir(), 'Guest cleanup must preserve the journal')
+
+    def test_guest_isolation_admin_login_and_fresh_guest_after_logout(self):
+        c = self.browser
+        origin = {'origin': ORIGIN}
+        forged = {'x-chat-ai-oidc-subject': ADMIN, 'x-chat-ai-proxy-secret': SETTINGS.proxy_secret}
+        self.assertEqual(c.get('/api/sessions', headers=forged).status_code, 401)
+        response = c.get('/api/account', headers=forged)
+        guest = response.json()
+        self.assertEqual(guest['role'], 'guest')
+        self.assertIs(guest['tools_enabled'], True)
+        self.assertIn('HttpOnly', response.headers['set-cookie'])
+        token = c.cookies[GUEST_COOKIE]
+        self.assertEqual(c.get('/api/accounts').status_code, 403)
+        self.assertEqual(c.post('/api/sessions', headers={'origin': 'https://other.test'}).status_code, 401)
+        response = c.post('/api/sessions', headers=origin)
+        self.assertEqual(response.status_code, 200, response.text)
+        session = response.json()['id']
+        self.assertEqual(c.post(f'/api/sessions/{session}/access', headers=origin, json={'mode': 'full_access'}).status_code, 200)
+        self.assertEqual(c.post(f'/api/sessions/{session}/images', headers=origin, content=b'fake').status_code, 403)
+        self.assertEqual(c.post(f'/api/sessions/{session}/messages', headers=origin, content=b'x'*17000).status_code, 413)
+        self.assertEqual(c.get('/api/models').status_code, 200)
+        with TestClient(self.gateway, base_url=ORIGIN, follow_redirects=False) as other:
+            self.assertNotEqual(other.get('/api/account').json()['id'], guest['id'])
+            self.assertEqual(other.get(f'/api/sessions/{session}/history').status_code, 404)
+        self.assertEqual(self.login().json()['role'], 'admin')
+        self.wait_retired(session)
+        self.assertEqual(c.get(f'/api/sessions/{session}/history').status_code, 404)
+        self.assertEqual(c.get('/oauth2/sign_out').status_code, 303)
+        self.assertEqual(c.get('/api/sessions', headers={'cookie': f'{GUEST_COOKIE}={token}'}).status_code, 401)
+        self.assertNotEqual(c.get('/api/account').json()['id'], guest['id'])
+
+    def test_guest_expiry_cancels_an_active_turn(self):
+        c = self.browser
+        c.get('/api/account')
+        token = c.cookies[GUEST_COOKIE]
+        origin = {'origin': ORIGIN}
+        session = c.post('/api/sessions', headers=origin).json()['id']
+        rt = self.registry.get(session)
+
+        def model(*args, **kwargs):
+            yield ModelChunk(tool_deltas=(ToolCallDelta(id='bash', name='bash',
+                                                       arguments='{"command":"sleep 10"}'),))
+
+        with (patch('agent.model.catalog.ModelCatalog.get_binding', return_value=(object(), object())),
+              patch('agent.workflows.turn.nodes.stream', side_effect=model)):
+            base = f'/api/sessions/{session}'
+            self.assertEqual(c.post(base + '/access', headers=origin, json={'mode': 'audit'}).status_code, 200)
+            sent = c.post(base + '/messages', headers=origin,
+                          json={'content': 'wait for approval', 'client_message_id': str(uuid4())})
+            self.assertEqual(sent.status_code, 200, sent.text)
+            until = monotonic() + 2
+            while not rt.approvals.snapshot()['pending'] and monotonic() < until:
+                sleep(.01)
+            self.assertEqual(rt.approvals.snapshot()['pending'][0]['workspace'], '/workspace')
+            self.gateway.guests[token].deadline = 0
+            self.wait_retired(session)
+            rt.worker.join(2)
+        self.assertFalse(rt.worker.is_alive())
+        self.assertFalse(rt.approvals.snapshot()['pending'])
+        self.assertEqual(rt.session.events.read()[-1]['type'], 'turn.cancelled')
+
+    def test_guest_tools_stay_in_own_sandbox_and_logout_or_expiry_retires_it(self):
+        c = self.browser
+        base = '/api/sessions'
+        origin = {'origin': ORIGIN}
+        commands = [
+            ('write_file', {'path': 'note.txt', 'content': 'old'}),
+            ('edit_file', {'path': 'note.txt', 'old': 'old', 'new': 'new'}),
+            ('read_file', {'path': 'note.txt'}),
+            ('bash', {'command': 'cat note.txt'}),
+            ('write_stdin', {'session_id': '0' * 32, 'chars': ''}),
+        ]
+        c.get('/api/account')
+        token = c.cookies[GUEST_COOKIE]
+        session = c.post(base, headers=origin).json()['id']
+        rt = self.registry.get(session)
+        self.assertEqual(rt.tool_workspace, '/workspace')
+        self.assertEqual({item['function']['name'] for item in rt.agent.tools.schemas}, {name for name, _ in commands})
+        self.assertIsNone(rt.sandbox.uid, 'guest sandbox is allocated only when first used')
+        self.assertEqual(c.post(f'{base}/{session}/access', headers=origin, json={'mode': 'full_access'}).status_code, 200)
+        rounds = iter(commands)
+
+        def model(*args, **kwargs):
+            for name, arguments in rounds:
+                yield ModelChunk(tool_deltas=(ToolCallDelta(id=name, name=name, arguments=json.dumps(arguments)),))
+                return
+            yield ModelChunk(content='done', finish_reason='stop')
+
+        with (patch.object(Sandbox, 'call', autospec=True, return_value=ToolResult('inside sandbox')) as sandbox_call,
+              patch('agent.tools.router.execute', side_effect=AssertionError('No host tool access')),
+              patch('agent.model.catalog.ModelCatalog.get_binding', return_value=(object(), object())),
+              patch('agent.workflows.turn.nodes.stream', side_effect=model)):
+            response = c.post(f'{base}/{session}/messages', headers=origin,
+                              json={'content': 'guest workspace test', 'client_message_id': str(uuid4())})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.registry.wait()
+            self.assertEqual([call.args[:3] for call in sandbox_call.call_args_list],
+                             [(rt.sandbox, name, args) for name, args in commands])
+        self.assertFalse((rt.session.workspace / 'note.txt').exists())
+        admin = self.registry.create(owner_id=self.registry.accounts.find(ADMIN)['id'])
+        rt.sandbox.uid = 'guest-pod'
+        with patch.object(rt.sandbox, '_delete') as remove, patch.object(admin.sandbox, 'close') as admin_close:
+            self.assertEqual(c.get('/oauth2/sign_out').status_code, 303)
+            self.assertEqual(c.get(base, headers={'cookie': f'{GUEST_COOKIE}={token}'}).status_code, 401)
+            self.wait_retired(session)
+            remove.assert_called_once_with('guest-pod')
+            admin_close.assert_not_called()
+        self.assertTrue(rt.closed)
+        rt.worker.join(1)
+        self.assertFalse(rt.worker.is_alive())
+
+        c.get('/api/account')
+        token = c.cookies[GUEST_COOKIE]
+        session = c.post(base, headers=origin).json()['id']
+        rt = self.registry.get(session)
+        rt.sandbox.uid = 'expired-pod'
+        with patch.object(rt.sandbox, '_delete', side_effect=[RuntimeError('broker unavailable'), None]) as remove:
+            self.gateway.guests[token].deadline = monotonic() - 1
+            self.wait_retired(session)  # No API traffic is needed for expiry or the retry.
+            self.assertEqual(remove.call_count, 2)
+            self.assertIsNone(rt.sandbox.uid)

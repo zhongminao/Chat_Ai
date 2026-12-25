@@ -42,6 +42,6 @@ python3 -B -m deploy.enterprise.runner.smoke '<image@sha256:digest>' /private/ch
 本机记录 `audit/chat-ai-broker-smoke.utBjBV.txt`：使用真正的受限 ServiceAccount，验证两个 gVisor Pod 的文件隔离、文件工具共用工作区、PTY 调尺寸与 Ctrl+C、后台续接、退出码、跨沙箱拒绝和 Pod 丢失不重放；试验资源已清理。没有运行整个 Web 服务或连接实时模型。
 
 - 执行器按需为每条会话分配一个 gVisor Pod，`bash`、`write_stdin`、`read_file`、`write_file`、`edit_file` 共用 `/workspace`。同 Pod 的 Bash 会话可跨轮续接。工具请求/结果有大小上限；限制 CPU、内存、临时存储和 Pod 数，Pod 最长 8 小时。在后台运行期间停止 Agent 回合不会自动杀已交出的进程；可从进程列表单独停止。RPC 途中取消或传输失败时会收回整个 Pod，避免不确定的命令被重放；同会话不重建沙箱，须开始新会话。
-- Pod、Web 重启后不尝试恢复进程；若 Pod 丢失，续接返回中断，旧会话历史仍可读。工作区是 `emptyDir`，**不持久化**、不与 Web 工作区共享。因此暂不导入附件到沙箱，也不把沙箱文件作为 Web 下载。取消、停用账号及删除会话尝试清理相关 Pod；若碰到 broker/K3s 故障，管理员应在专用 namespace 确认孤儿 Pod 并清理，执行器不收编它们。
+- Pod、Web 重启后不尝试恢复进程；若 Pod 丢失，续接返回中断，旧会话历史仍可读。工作区是 `emptyDir`，**不持久化**、不与 Web 工作区共享。因此暂不导入附件到沙箱，也不把沙箱文件作为 Web 下载。取消、停用账号及删除会话尝试清理相关 Pod；限时游客身份到期、登录切换或退出会另外回收该游客的 Pod，不影响成员或管理员的沙箱；若碰到 broker/K3s 故障，管理员应在专用 namespace 确认孤儿 Pod 并清理，执行器不收编它们。
 - 首期单用户回合、可有多个独立账号/会话，不开放委派、动态 MCP、Skills 网络搜索或宿主 `read_image`。保留经账号授权的历史、报告、账户管理及基本对话；`full_access` 仅跳过框架审批，不改变 KVM/K3s/gVisor 隔离和权限。
 - 试验验证不等于多租户生产上线。仍需验证真实租户/OIDC、Web/模型全链路、策略对节点/control plane 的限制、耐久存储策略、容量及故障与备份演练。

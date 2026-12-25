@@ -19,7 +19,6 @@ from .processes import ProcessSessions
 from .result import ToolResult
 from .mcp.client import McpClient
 from .mcp.results import convert_result
-from .mcp.private import SCHEMA as PRIVATE_MCP_SCHEMA, TOOL_NAME as PRIVATE_MCP_TOOL
 from .schema import ASK_USER_SCHEMA, DELEGATE_SCHEMA, WATCH_SCHEMA, INSPECT_AGENT_SCHEMA, NOTIFY_SCHEMA, INBOX_SCHEMA, READ_MAIL_SCHEMA, ENABLE_MCP_SCHEMA, TOOL_SCHEMAS
 from .extractive import DEFAULT_CONTEXT_CHARS
 from . import mailbox
@@ -29,7 +28,7 @@ SKILLS_ROOT = Path(__file__).resolve().parents[2] / "skills"
 
 
 class ToolRouter:
-    def __init__(self, workspace, mcp: McpClient | None = None, delegate=None, watch=None, images: ImageStore | None = None, approval=None, registry=None, session_id=None, read_file_config=None, web_search_config=None, ask_user=None, *, storage_dir=None, skill_search_config=None, processes=None, sandbox=None, text_only=False, private_mcp=None):
+    def __init__(self, workspace, mcp: McpClient | None = None, delegate=None, watch=None, images: ImageStore | None = None, approval=None, registry=None, session_id=None, read_file_config=None, web_search_config=None, ask_user=None, *, storage_dir=None, skill_search_config=None, processes=None, sandbox=None, text_only=False):
         self.workspace = workspace
         self.sandbox = sandbox
         self.processes = processes if processes is not None else ProcessSessions(workspace)
@@ -42,22 +41,20 @@ class ToolRouter:
         self.approval = approval
         self.ask_user = ask_user
         self.mcp = mcp
-        self.private_mcp = private_mcp
         self.delegate = delegate
         self.watch = watch
         self.submit = None
         self.images = images
         self.vision = False
         self.pending_tools: dict[str, tuple[str, dict, list[dict]]] = {}
-        private_schemas = [deepcopy(PRIVATE_MCP_SCHEMA)] if private_mcp and private_mcp.available else []
         if text_only:
-            self.schemas = private_schemas
+            self.schemas = []
             return
         schemas = TOOL_SCHEMAS + (mcp.schemas if mcp else [])
         if sandbox is not None:
             from ..enterprise.runner import TOOL_NAMES
             schemas = [schema for schema in schemas if schema['function']['name'] in TOOL_NAMES]
-        self.schemas = deepcopy(schemas) + private_schemas
+        self.schemas = deepcopy(schemas)
         for schema in self.schemas:
             if schema["function"]["name"] == "read_file":
                 schema["function"]["parameters"]["properties"]["limit"]["default"] = self.read_file_config.get("limit", 50)
@@ -131,7 +128,7 @@ class ToolRouter:
             return f"[tool error] 当前工具不可用：{name}"
         arguments = deepcopy(arguments)
         decision = "approved"
-        if self.approval and not (name == PRIVATE_MCP_TOOL and self.private_mcp) and name not in {"notify_agent", "agent_inbox", "read_agent_message", "inspect_agent"}:
+        if self.approval and name not in {"notify_agent", "agent_inbox", "read_agent_message", "inspect_agent"}:
             decision = self.approval(name, arguments, context, run_id=run_id, call_id=call_id,
                                      is_mcp=bool(self.mcp and name in self.mcp.tools))
             if not decision:
@@ -142,8 +139,6 @@ class ToolRouter:
             on_start()
         is_mcp = bool(self.mcp and name in self.mcp.tools)
         try:
-            if name == PRIVATE_MCP_TOOL and self.private_mcp:
-                return self.private_mcp.call(name, arguments, context)
             if self.sandbox and name in {"bash", "write_stdin", "read_file", "write_file", "edit_file"}:
                 return self.sandbox.call(name, arguments, context)
             if name == "ask_user":

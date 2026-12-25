@@ -28,6 +28,7 @@ SESSION_COOKIE = '__Host-chat-ai-oidc-session'
 GUEST_COOKIE = '__Host-chat-ai-guest'
 GUEST_SECONDS = 3600
 GUEST_LIMIT = 256
+GUEST_SWEEP_SECONDS = 2
 GUEST_MAX_BODY = 16384
 FLOW_SECONDS = 300
 SESSION_SECONDS = 3600
@@ -77,7 +78,7 @@ def new_http_client():
 
 
 class OIDCIngress:
-    def __init__(self, app, settings, provider, *, client_factory=None):
+    def __init__(self, app, settings, provider, *, client_factory=None, revoke_guest=None):
         if settings is None or (settings.issuer, settings.origin) != (provider.issuer, provider.origin):
             raise ValueError('Enterprise account config and OIDC issuer/origin must match')
         self.app = app
@@ -87,7 +88,10 @@ class OIDCIngress:
         self.client_factory = client_factory or new_http_client
         self.flows: dict[str, Flow] = {}
         self.sessions: dict[str, Session] = {}
-        self.guests = {} if getattr(settings, 'guests', False) else None
+        self.guests = {} if settings.guests else None
+        self.revoke_guest = revoke_guest
+        if self.guests is not None and revoke_guest is None:
+            raise ValueError('Guest mode requires a sandbox cleanup callback')
         self._discovery = None
         self._discovery_until = 0
         self._discovery_lock = asyncio.Lock()
@@ -164,7 +168,7 @@ class OIDCIngress:
 
     def clear_guest(self, request, response):
         if self.guests is not None:
-            if guest := self.guests.pop(cookie(request, GUEST_COOKIE), None):
+            if guest := self.guests.get(cookie(request, GUEST_COOKIE)):
                 guest.deadline = 0
             set_cookie(response, GUEST_COOKIE)
 
@@ -189,9 +193,25 @@ class OIDCIngress:
             return None
         return session
 
+    async def reap_guests(self):
+        async def retire(key, guest):
+            if await anyio.to_thread.run_sync(self.revoke_guest, guest.id):
+                self.guests.pop(key, None)
+
+        while True:
+            await anyio.sleep(GUEST_SWEEP_SECONDS)
+            async with anyio.create_task_group() as tasks:
+                for key, guest in self.guests.items():
+                    if not guest.active():
+                        tasks.start_soon(retire, key, guest)
+
     async def __call__(self, scope, receive, send):
         if scope['type'] == 'lifespan':
-            await self.app(scope, receive, send)
+            async with anyio.create_task_group() as tasks:
+                if self.guests is not None:
+                    tasks.start_soon(self.reap_guests)
+                await self.app(scope, receive, send)
+                tasks.cancel_scope.cancel()
             return
         if scope['type'] == 'websocket':
             await send({'type': 'websocket.close', 'code': 1008})
@@ -230,8 +250,9 @@ class OIDCIngress:
         guest_cookie = []
         if not session and self.guests is not None and path.startswith('/api/') and self.local_navigation(request):
             now = monotonic()
-            prune(self.guests, now)
             guest = self.guests.get(cookie(request, GUEST_COOKIE))
+            if guest and not guest.active():
+                guest = None
             if guest is None and path == '/api/account' and request.method == 'GET':
                 if len(self.guests) >= GUEST_LIMIT:
                     response = PlainTextResponse('Guest capacity reached; try again later', 503, headers=CONTROL_HEADERS)
@@ -292,4 +313,5 @@ def create_app():
     from agent.web.app import app
 
     accounts = app.state.accounts
-    return OIDCIngress(app, accounts.settings if accounts is not None else None, provider)
+    return OIDCIngress(app, accounts.settings if accounts is not None else None, provider,
+                       revoke_guest=app.state.revoke_guest)

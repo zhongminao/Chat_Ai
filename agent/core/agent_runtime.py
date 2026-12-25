@@ -42,7 +42,7 @@ class AgentRuntime:
         begin_submit,
         release_submit,
         tool_workspace=None,
-        text_only: bool = False,
+        allow_submit: bool = True,
     ):
         self.state = state
         self.control = control
@@ -56,7 +56,7 @@ class AgentRuntime:
         self.tools = tools
         self.system_template = system_template
         self.on_submit = on_submit
-        if not text_only:
+        if allow_submit:
             self.tools.submit = self._submit
             self.tools.schemas.append(SUBMIT_SCHEMA)
 

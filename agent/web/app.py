@@ -145,6 +145,7 @@ enterprise = registry.config.enterprise
 app = FastAPI(title="chat_ai", lifespan=lifespan, openapi_url=None if enterprise else "/openapi.json")
 app.state.accounts = registry.accounts if enterprise else None
 app.state.revoke_account = registry.revoke_account if enterprise else None
+app.state.revoke_guest = registry.revoke_guest if enterprise and enterprise.guests else None
 app.state.session_store = session_store
 frontend_dist = Path(__file__).parent / "frontend" / "dist"
 app.mount("/assets", StaticFiles(directory=frontend_dist / "assets", check_dir=False), name="assets")
@@ -187,7 +188,9 @@ def index():
 def create(account: Account = None):
     metadata = {"owner_id": account["id"]} if account else {}
     if account and 'guest' in account:
-        with _guest_lock:
+        with _guest_lock, registry.lock:
+            if not account['guest'].active():
+                raise HTTPException(401, 'Guest access expired')
             if len(session_store.list_summaries(account['id'])) >= GUEST_SESSIONS:
                 raise HTTPException(429, 'Delete an existing guest session before creating another')
             session = registry.create(**metadata)
@@ -292,8 +295,8 @@ def decide_approval(session_id: str, approval_id: str, request: ApprovalDecision
 
 @api.post("/api/sessions/{session_id}/access")
 def access_mode(session_id: str, request: AccessModeRequest, account: Account = None):
-    forbid_guest(account)
     if account and not registry.tools_enabled:
+        forbid_guest(account)
         raise HTTPException(503, 'Isolated execution is not available in this pilot')
     gate = runtime(session_id).approvals
     try:

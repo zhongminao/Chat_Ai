@@ -34,7 +34,6 @@ class EnterpriseSettings:
     proxy_secret: str = field(repr=False)
     sandbox: SandboxSettings | None = None
     model_discovery: bool = False
-    private_mcp: bool = False
     guests: bool = False
 
 
@@ -42,7 +41,8 @@ def load_enterprise(value) -> EnterpriseSettings | None:
     if value is None:
         return None
     required = {'issuer', 'origin', 'bootstrap_subject'}
-    optional = {'sandbox', 'model_discovery', 'private_mcp', 'guests'}
+    # Accept the retired key in existing VM configurations, but never enable it.
+    optional = {'sandbox', 'model_discovery', 'guests', 'private_mcp'}
     if not isinstance(value, dict) or not required <= value.keys() <= required | optional:
         raise ValueError('enterprise requires issuer, origin and bootstrap_subject')
     for name in ('issuer', 'origin'):
@@ -59,7 +59,7 @@ def load_enterprise(value) -> EnterpriseSettings | None:
     secret = os.environ.get('CHAT_AI_ENTERPRISE_PROXY_SECRET', '')
     if len(secret) < 32 or not secret.isascii() or any(not 33 <= ord(c) <= 126 for c in secret):
         raise ValueError('enterprise requires CHAT_AI_ENTERPRISE_PROXY_SECRET (at least 32 visible ASCII characters)')
-    flags = {name: value.get(name, False) for name in ('model_discovery', 'private_mcp', 'guests')}
+    flags = {name: value.get(name, False) for name in ('model_discovery', 'guests')}
     for name, enabled in flags.items():
         if type(enabled) is not bool:
             raise ValueError(f'enterprise.{name} must be boolean')

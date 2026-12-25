@@ -93,7 +93,7 @@ def account_info(request: Request, response: Response, account: Account):
     response.headers['Cache-Control'] = 'no-store'
     if account is None:
         return {'mode': 'local'}
-    return {'mode': 'enterprise', 'tools_enabled': account['role'] != 'guest' and _account_service(request).settings.sandbox is not None,
+    return {'mode': 'enterprise', 'tools_enabled': _account_service(request).settings.sandbox is not None,
             **{key: account[key] for key in ('id', 'name', 'role')}}
 
 

@@ -18,7 +18,6 @@ from ..agentsessionstate.state import AgentState, StateUpdate
 from ..agentsessionstate import transitions
 from ..workflows.turn.nodes import TurnContinuation, TurnStreamInterrupted
 from ..enterprise.sandbox import Sandbox, WORKSPACE
-from ..enterprise.settings import is_guest_owner
 from ..tools.approval import ApprovalGate
 from ..tools.processes import ProcessSessions
 from ..tools.questions import QuestionGate
@@ -40,7 +39,7 @@ class SessionRuntime:
         self.session.workspace.mkdir(exist_ok=True)
         self.meta = registry.store.metadata(session_id)
         enterprise = registry.config.enterprise
-        settings = enterprise.sandbox if enterprise and not is_guest_owner(self.meta.get("owner_id")) else None
+        settings = enterprise.sandbox if enterprise else None
         self.sandbox = Sandbox(settings, session_id, self.session.directory) if settings else None
         self.processes = self.sandbox or ProcessSessions(self.session.workspace)
         self.tool_workspace = WORKSPACE if enterprise else self.session.workspace
