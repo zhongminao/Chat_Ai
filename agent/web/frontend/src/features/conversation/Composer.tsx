@@ -17,7 +17,7 @@ interface Props {
   contextUsage?: ContextUsage | null;
   accessMode: AccessMode; accessDisabled: boolean; approvals: ReactNode;
   onAccessChange: (mode: AccessMode) => void;
-  ready: boolean; connected: boolean; connectionFailed?: boolean; busy: boolean;
+  ready: boolean; connected: boolean; busy: boolean;
   readOnly: boolean; sandbox?: boolean; textOnly?: boolean;
   pending: 'send' | 'stop' | 'model' | 'resume' | null;
   model: Model | null; models: ModelGroup[];
@@ -122,11 +122,6 @@ export function Composer(props: Props) {
     }
   }
 
-  const notice = props.connectionFailed ? '连接失败，请重新打开会话'
-    : props.pending === 'stop' ? '正在停止…'
-    : !props.connected ? '连接中…'
-    : !props.ready ? '正在恢复会话…' : null;
-
   return <div className="composer-wrap">
     {props.approvals}
     <GuidanceQueue items={props.guidance} actions={props.guidanceActions} busy={props.busy} waitingForTool={props.waitingForTool}
@@ -219,6 +214,6 @@ export function Composer(props: Props) {
       </div>
     </form>
     {editNotice && <div className="composer-notice" role="status">{editNotice}</div>}
-    {notice && <div className="composer-notice" role="status">{notice}</div>}
+    {props.pending === 'stop' && <div className="composer-notice" role="status">正在停止…</div>}
   </div>;
 }

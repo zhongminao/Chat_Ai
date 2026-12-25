@@ -89,8 +89,11 @@ class OIDCIngress:
         self.flows: dict[str, Flow] = {}
         self.sessions: dict[str, Session] = {}
         self.guests = {} if settings.guests else None
+        # The VM's embedded IdP passes the FastAPI app directly, without extra callbacks.
+        if revoke_guest is None and settings.guests:
+            revoke_guest = getattr(getattr(app, 'state', None), 'revoke_guest', None)
         self.revoke_guest = revoke_guest
-        if self.guests is not None and revoke_guest is None:
+        if settings.guests and not callable(self.revoke_guest):
             raise ValueError('Guest mode requires a sandbox cleanup callback')
         self._discovery = None
         self._discovery_until = 0
@@ -313,5 +316,4 @@ def create_app():
     from agent.web.app import app
 
     accounts = app.state.accounts
-    return OIDCIngress(app, accounts.settings if accounts is not None else None, provider,
-                       revoke_guest=app.state.revoke_guest)
+    return OIDCIngress(app, accounts.settings if accounts is not None else None, provider)

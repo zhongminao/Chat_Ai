@@ -44,8 +44,9 @@ function Workspace({ account }: { account?: EnterpriseIdentity }) {
   const modelStatus = useModelStatus(conversation.busy ? conversation.modelActivity : null);
   const waitingCallIds = (approvals.snapshot?.pending ?? []).filter(item => item.sessionId === sessions.selected).map(item => item.callId);
   const waitingQuestion = conversation.items.some(item => item.kind === 'question' && item.status === 'pending');
+  const loadingConversation = sessions.loading || Boolean(sessions.selected && !conversation.historyLoaded && !conversation.error);
   useTabTitle({
-    selected: sessions.selected, title: current?.title, loading: sessions.loading,
+    selected: sessions.selected, title: current?.title, loading: loadingConversation,
     connected: conversation.connected, ready: conversation.ready, busy: conversation.busy,
     sending: draftSending, modelStatus, waitingApproval: waitingCallIds.length > 0, waitingQuestion,
     error, history: conversation.history, live: conversation.live,
@@ -84,9 +85,8 @@ function Workspace({ account }: { account?: EnterpriseIdentity }) {
         waitingCallIds={waitingCallIds} hasMore={conversation.hasMore} loadingMore={conversation.loadingMore}
         historyError={conversation.historyError} onLoadMore={() => { void conversation.loadMore(); }} revision={conversation.revision}
         sessionId={sessions.selected} images={conversation.images} canAnswer={!textOnly && conversation.ready && conversation.connected}
-        loading={sessions.loading || Boolean(sessions.selected && !conversation.historyLoaded && !conversation.error)}
+        loading={loadingConversation}
         footer={<Composer key={`composer:${sessions.selected ?? 'empty'}`} ready={isDraft ? !sessions.loading : conversation.ready} connected={isDraft || conversation.connected}
-            connectionFailed={!isDraft && conversation.connectionFailed}
             textOnly={textOnly} accessMode={isDraft ? newConversation.accessMode : approvals.snapshot?.mode ?? 'audit'}
             accessDisabled={isDraft ? draftSending : !approvals.snapshot || approvals.pending || Boolean(approvals.snapshot.pending.length)}
             onAccessChange={isDraft ? newConversation.setAccessMode : approvals.setMode}

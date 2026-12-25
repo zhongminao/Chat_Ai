@@ -7,8 +7,6 @@ import { MessageOutbox, newMessageId, type OutboxEntry } from './messageOutbox';
 import { useSessionReadState } from '../sessions/useSessionReadState';
 
 export const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
-const historyFailure = (error: unknown) => error instanceof DOMException && error.name === 'TimeoutError'
-  ? '读取会话历史超时，请重试' : errorMessage(error);
 const terminal = new Set(['turn.completed', 'turn.cancelled', 'turn.failed']);
 const activityEvents = new Set([...terminal, 'message.delta', 'report.submitted']);
 
@@ -115,7 +113,7 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
       item.initialized = true; render();
     }).catch(error => {
       if (signal.aborted) return;
-      item.historyError = historyFailure(error);
+      item.historyError = errorMessage(error);
       item.target.error(item.historyError);
     });
     return item;
@@ -188,7 +186,7 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
       apply(entry, { type: 'history', page, older: true });
       outbox.reconcile(id, page.events, entry.view.seq);
     } catch (error) {
-      if (!signal.aborted) entry.historyError = historyFailure(error);
+      if (!signal.aborted) entry.historyError = errorMessage(error);
     } finally {
       if (!signal.aborted) { entry.loadingMore = false; render(); }
     }
@@ -294,7 +292,7 @@ export function useConversation(id: string | null, sessions: SessionSummary[], o
     : []);
 
   return {
-    ...displayed, ready, connected: Boolean(entry?.connected), connectionFailed: Boolean(entry?.failed), confirmed, readThrough,
+    ...displayed, ready, connected: Boolean(entry?.connected), confirmed, readThrough,
     historyLoaded: Boolean(entry?.initialized), loadMore, loadingMore: entry?.loadingMore ?? false, historyError: entry?.historyError ?? null,
     retryHistory: () => { if (id) retry(id); },
     pending: entry?.pending ?? (entry?.resumeRequested != null ? 'resume' : displayed.busy && entry?.stopRequested ? 'stop' : null),

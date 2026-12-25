@@ -117,20 +117,39 @@ describe('background conversation synchronization', () => {
   });
 });
 
+describe('display history requests', () => {
+  it('uses only caller cancellation for both the first page and older pages', async () => {
+    const { api: client } = await vi.importActual<typeof import('../../api/client')>('../../api/client');
+    const request = vi.fn(async () => Response.json(page));
+    vi.stubGlobal('fetch', request);
+    try {
+      const controller = new AbortController();
+      await expect(client.history('one')).resolves.toEqual(page);
+      await expect(client.history('one', controller.signal)).resolves.toEqual(page);
+      await expect(client.history('one', controller.signal, 2, 10)).resolves.toEqual(page);
+      expect(request.mock.calls).toEqual([
+        ['/api/sessions/one/history', { signal: undefined }],
+        ['/api/sessions/one/history', { signal: controller.signal }],
+        ['/api/sessions/one/history?before=2&through=10', { signal: controller.signal }],
+      ]);
+    } finally { vi.unstubAllGlobals(); }
+  });
+});
+
 describe('conversation connection recovery', () => {
   it('exposes connection failure and reopens the session through the existing retry action', async () => {
     render('one'); await Promise.resolve(); render('one');
     const failed = hooks.targets.get('one')!;
     failed.error('会话连接失败');
     const broken = render('one');
-    expect(broken).toMatchObject({ ready: false, connected: false, connectionFailed: true, error: '会话连接失败' });
+    expect(broken).toMatchObject({ ready: false, connected: false, error: '会话连接失败' });
     expect(hooks.targets.has('one')).toBe(false);
     broken.retryHistory();
     await Promise.resolve(); render('one');
     expect(hooks.targets.get('one')).not.toBe(failed);
     const reopened = initialize('one', 2, true);
     reopened.ready(2);
-    expect(render('one')).toMatchObject({ ready: true, connected: true, connectionFailed: false, error: null });
+    expect(render('one')).toMatchObject({ ready: true, connected: true, error: null });
     expect(api.history).toHaveBeenCalledTimes(2);
   });
 });

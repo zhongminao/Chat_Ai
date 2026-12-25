@@ -170,8 +170,9 @@ class OIDCFixture(TestCase):
             await backend.app(scope, receive, send)
 
         self.provider = Provider(ISSUER, ORIGIN, CLIENT, CLIENT_SECRET)
-        self.gateway = OIDCIngress(target, self.settings, self.provider, client_factory=self.idp.http_client,
-                                   revoke_guest=self.registry.revoke_guest)
+        # Mirror public_app:create_app on the VM: pass the backend without callback keywords.
+        self.gateway = OIDCIngress(backend.app if self.settings.guests else target, self.settings,
+                                   self.provider, client_factory=self.idp.http_client)
         self.browser = self.enterContext(TestClient(self.gateway, base_url=ORIGIN, follow_redirects=False))
 
     def start(self, browser=None):
@@ -374,6 +375,10 @@ class OIDCGuestSandboxTests(OIDCFixture):
     def setUp(self):
         self.enterContext(patch('deploy.enterprise.oidc.gateway.GUEST_SWEEP_SECONDS', .02))
         super().setUp()
+
+    def test_guest_gateway_fails_closed_without_cleanup_binding(self):
+        with self.assertRaisesRegex(ValueError, 'sandbox cleanup callback'):
+            OIDCIngress(FastAPI(), self.settings, self.provider, client_factory=self.idp.http_client)
 
     def wait_retired(self, session):
         until = monotonic() + 2

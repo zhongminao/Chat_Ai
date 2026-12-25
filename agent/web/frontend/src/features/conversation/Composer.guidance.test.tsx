@@ -63,7 +63,7 @@ describe('guidance uses the server queue', () => {
 it('submits directly without waiting for SSE and clears just the captured draft', async () => {
   writeTextDraft('loading', '第一条');
   const props: ComponentProps<typeof Composer> = {
-    busy: false, ready: false, connected: false, connectionFailed: true, readOnly: false, pending: null,
+    busy: false, ready: false, connected: false, readOnly: false, pending: null,
     accessMode: 'audit', accessDisabled: false, approvals: null, onAccessChange: vi.fn(),
     model: null, models: [], modelsRefreshing: false, modelsError: null, onRefreshModels: async () => {},
     sessionId: 'loading', images: [], onUploaded: vi.fn(), onSend: vi.fn(() => true),

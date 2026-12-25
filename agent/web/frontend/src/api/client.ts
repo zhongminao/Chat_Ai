@@ -97,5 +97,5 @@ export const api = {
     request<{ model: Model }>(`${sessionPath(id)}/model`, post({ provider, model, reasoning_effort })),
   history: (id: string, signal?: AbortSignal, before?: number, through?: number) => request<HistoryPage>(
     `${sessionPath(id)}/history${before === undefined ? "" : `?before=${before}&through=${through}`}`,
-    { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000) }),
+    { signal }),
 };
