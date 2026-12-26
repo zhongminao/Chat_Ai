@@ -16,6 +16,7 @@ from uuid import uuid4
 
 import httpx
 import jwt
+from mcp import types
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -140,12 +141,14 @@ class OIDCFixture(TestCase):
         config_path = root / 'test.yml'
         config_path.write_text(json.dumps({
             'storage_dir': str(root / 'storage'),
-            'providers_file': str(project / 'agent/model/providers/providers.yaml'),
+            'providers_file': str(project / 'tests/fixtures/providers.yaml'),
             'system_prompt_file': str(project / 'prompts/main_agent.md'),
             'child_system_prompt_file': str(project / 'prompts/child_agent.md'),
             'skill_search': {'embed_url': '', 'rerank_url': ''},
             'enterprise': {'issuer': ISSUER, 'origin': ORIGIN, 'bootstrap_subject': ADMIN,
-                           'guests': self.settings.guests, **({'sandbox': vars(self.settings.sandbox)} if self.settings.sandbox else {})},
+                           'guests': self.settings.guests, 'file_uploads': self.settings.file_uploads,
+                           'mcp': self.settings.mcp, 'web_rerank_url': self.settings.web_rerank_url,
+                           **({'sandbox': vars(self.settings.sandbox)} if self.settings.sandbox else {})},
         }))
         self.env = self.enterContext(patch.dict('os.environ', {
             'CHAT_AI_CONFIG': str(config_path), 'CHAT_AI_ENTERPRISE_PROXY_SECRET': SETTINGS.proxy_secret,
@@ -369,11 +372,14 @@ class OIDCIntegrationTests(OIDCFixture):
 
 
 class OIDCGuestSandboxTests(OIDCFixture):
-    settings = replace(SETTINGS, guests=True, sandbox=SandboxSettings(
+    settings = replace(SETTINGS, guests=True, file_uploads=True, mcp={
+        'web': {'url': 'https://mcp.example.invalid/web', 'tools': ['search', 'fetch_search_pages']},
+    }, web_rerank_url='http://127.0.0.1:8779/rerank', sandbox=SandboxSettings(
         'local.example/sandbox@sha256:' + 'a' * 64, '/test/broker'))
 
     def setUp(self):
         self.enterContext(patch('deploy.enterprise.oidc.gateway.GUEST_SWEEP_SECONDS', .02))
+        self.discovery = self.enterContext(patch('agent.tools.mcp.client.McpClient._list', return_value=[]))
         super().setUp()
 
     def test_guest_gateway_fails_closed_without_cleanup_binding(self):
@@ -396,6 +402,7 @@ class OIDCGuestSandboxTests(OIDCFixture):
         guest = response.json()
         self.assertEqual(guest['role'], 'guest')
         self.assertIs(guest['tools_enabled'], True)
+        self.assertIs(guest['files_enabled'], False)
         self.assertIn('HttpOnly', response.headers['set-cookie'])
         token = c.cookies[GUEST_COOKIE]
         self.assertEqual(c.get('/api/accounts').status_code, 403)
@@ -416,6 +423,62 @@ class OIDCGuestSandboxTests(OIDCFixture):
         self.assertEqual(c.get('/oauth2/sign_out').status_code, 303)
         self.assertEqual(c.get('/api/sessions', headers={'cookie': f'{GUEST_COOKIE}={token}'}).status_code, 401)
         self.assertNotEqual(c.get('/api/account').json()['id'], guest['id'])
+
+    def test_public_web_results_rerank_for_guest_member_and_admin(self):
+        browser = self.browser
+        origin = {'origin': ORIGIN}
+        pages = [f'https://public.example/{i}' for i in range(3)]
+        body = dict(zip(pages, ('First public document.', 'More relevant public document.', 'Other evidence.')))
+        self.discovery.return_value = [types.Tool(name=name, inputSchema={'type': 'object'})
+                                       for name in ('search', 'fetch_search_pages', 'not_allowed')]
+
+        def call(name, params, context):
+            if name == 'mcp_web_search':
+                self.assertEqual(params, {'query': 'public evidence', 'limit': 50})
+                data = {'backend': 'searxng', 'results': [{'url': link} for link in pages]}
+            else:
+                self.assertEqual((name, params), ('mcp_web_fetch_search_pages', {'urls': pages}))
+                data = {'contents': body}
+            return types.CallToolResult(content=[], structuredContent=data)
+
+        for role in ('guest', 'admin', 'member'):
+            with self.subTest(role=role):
+                if role == 'admin':
+                    self.assertEqual(self.login().json()['role'], role)
+                    add = browser.post('/api/accounts', headers=origin,
+                                       json={'subject': MEMBER, 'name': 'Member', 'role': 'member'})
+                    self.assertEqual(add.status_code, 200, add.text)
+                elif role == 'member':
+                    browser.get('/oauth2/sign_out')
+                    self.idp.claims = {'sub': MEMBER}
+                    self.assertEqual(self.login().json()['role'], role)
+                else:
+                    self.assertEqual(browser.get('/api/account').json()['role'], role)
+                created = browser.post('/api/sessions', headers=origin)
+                self.assertEqual(created.status_code, 200, created.text)
+                tools = self.registry.get(created.json()['id']).agent.tools
+                names = {entry['function']['name'] for entry in tools.schemas}
+                self.assertTrue({'mcp_web_search', 'mcp_web_fetch_search_pages'} <= names)
+                self.assertFalse({'search_skills', 'enable_mcp', 'mcp_web_not_allowed'} & names)
+                with (patch.object(tools, 'approval', None), patch.object(tools.mcp, 'call', side_effect=call) as mcp,
+                      patch('agent.workflows.web_search.nodes.httpx.post') as post):
+                    post.return_value.json.return_value = {'results': [
+                        {'index': i, 'score': score, 'start': 0, 'end': len(body[pages[i]])}
+                        for i, score in enumerate((0, 2, 1))
+                    ]}
+                    output = tools.call('mcp_web_search', {'query': 'public evidence', 'limit': 1})
+                    data = json.loads(output.text)
+                    self.assertEqual(data['reranker'], 'bge-reranker-v2-m3')
+                    self.assertEqual(data['results'][0]['url'], pages[1])
+                    self.assertEqual(data['results'][0]['bge_score'], 2)
+                    post.assert_called_once()
+                    self.assertEqual(post.call_args.args, (self.settings.web_rerank_url,))
+                    self.assertIs(post.call_args.kwargs['trust_env'], False)
+                    self.assertEqual(post.call_args.kwargs['json'], {'query': 'public evidence', 'documents': [
+                        {'title': '', 'text': body[link]} for link in pages
+                    ]})
+                    self.assertEqual(mcp.call_count, 2)
+        self.assertEqual(self.discovery.call_count, 3)
 
     def test_guest_expiry_cancels_an_active_turn(self):
         c = self.browser
@@ -464,6 +527,8 @@ class OIDCGuestSandboxTests(OIDCFixture):
         rt = self.registry.get(session)
         self.assertEqual(rt.tool_workspace, '/workspace')
         self.assertEqual({item['function']['name'] for item in rt.agent.tools.schemas}, {name for name, _ in commands})
+        self.assertIn('不可用', rt.agent.tools.call('search_skills', {'query': 'test'}))
+        self.discovery.assert_called_once_with(self.settings.mcp['web']['url'])
         self.assertIsNone(rt.sandbox.uid, 'guest sandbox is allocated only when first used')
         self.assertEqual(c.post(f'{base}/{session}/access', headers=origin, json={'mode': 'full_access'}).status_code, 200)
         rounds = iter(commands)

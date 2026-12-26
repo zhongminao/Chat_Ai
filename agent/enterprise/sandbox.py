@@ -10,6 +10,7 @@ from time import monotonic
 
 from ..core.cancellation import RunCancelled
 from ..tools.result import ToolResult
+from .attachments import MAX_FILE_BYTES
 
 NAMESPACE = 'chat-ai-exec'
 RUNTIME = 'chat-ai-runsc'
@@ -182,6 +183,43 @@ class Sandbox:
             # do not resend it or allow an untracked process to continue by design.
             self.close()
             raise
+
+    def import_attachment(self, name, data):
+        if not re.fullmatch(r'[a-f0-9]{32}\.[a-z0-9]{1,12}', name) or not 0 < len(data) <= MAX_FILE_BYTES:
+            raise ValueError('invalid sandbox attachment')
+        # Fixed code and opaque filename; stdin bytes are never interpreted as a command.
+        script = """
+import os, sys, uuid
+root = '/workspace/.uploads'
+try:
+    os.mkdir(root, 0o700)
+except FileExistsError:
+    pass
+fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
+tmp = uuid.uuid4().hex
+try:
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                           0o600, dir_fd=fd), 'wb') as out:
+        data = sys.stdin.buffer.read(int(sys.argv[2]) + 1)
+        if len(data) != int(sys.argv[2]):
+            raise ValueError('incomplete attachment')
+        out.write(data)
+    os.replace(tmp, sys.argv[1], src_dir_fd=fd, dst_dir_fd=fd)
+finally:
+    try:
+        os.unlink(tmp, dir_fd=fd)
+    except FileNotFoundError:
+        pass
+    os.close(fd)
+"""
+        with self.lock:
+            try:
+                self.prepare()
+                self._kubectl('exec', '-i', self.name, '-c', 'runner', '--', 'python3', '-I', '-B', '-c',
+                              script, name, str(len(data)), data=data, timeout=15)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise SandboxUnavailable('attachment transfer failed') from exc
+        return f'{WORKSPACE}/.uploads/{name}'
 
     def call(self, name, arguments, context):
         try:

@@ -21,7 +21,7 @@ def system_prompt(config, role, owner_id):
             return 'You are a conversational assistant. Answer directly in text. No tools are available.'
         if is_guest_owner(owner_id):
             return ('你是编程助手。文件和 Bash 工具仅能用于当前会话的 gVisor 沙箱，工作目录：{workspace}。'
-                    '只使用实际提供的工具，不可访问宿主文件、网络服务或其他会话。')
+                    '只使用实际提供的工具。不可直接访问网络、宿主文件或其他会话。')
     return role_prompt(config, role)
 
 
@@ -78,11 +78,16 @@ def build_agent(runtime) -> AgentRuntime:
             if event["type"] == "mcp.enabled" and event.get("url") and event["alias"] not in config.mcp:
                 servers[event["alias"]] = event["url"]
         mcp = McpClient(servers)
+    elif not text_only and enterprise.mcp:
+        mcp = McpClient({alias: spec["url"] for alias, spec in enterprise.mcp.items()},
+                        allowed_tools={alias: spec["tools"] for alias, spec in enterprise.mcp.items()})
+    web_search = ({"rerank_url": enterprise.web_rerank_url} if enterprise
+                  else config.mcp.get("web", {}).get("search", {}))
     tools = ToolRouter(workspace, mcp, processes=runtime.processes, sandbox=runtime.sandbox,
                        text_only=text_only,
                        read_file_config=config.read_file,
                        storage_dir=config.storage_dir, skill_search_config=config.skill_search,
-                       web_search_config=config.mcp.get("web", {}).get("search", {}),
+                       web_search_config=web_search,
                        delegate=partial(registry.delegate, runtime.session.id) if role == "main" and not enterprise else None,
                        watch=partial(registry.monitor(runtime.session.id).watch,
                                      wake_if=runtime.steering.has_pending) if not guest else None,

@@ -16,12 +16,21 @@ agent/cli/        命令行交互
 agent/web/        FastAPI、SSE 与 React/TypeScript 前端
 services/model_gateway/  独立 GPT / DeepSeek API 网关（可选）
 prompts/         主 Agent、子 Agent、上下文整理提示词
-config.yaml      CLI/Web 共用配置
+config.example.yaml  CLI/Web 配置示例
+deploy/enterprise/  可选的 OIDC 入口与隔离执行集成
+local/           本机运维目录（Git 忽略，非项目依赖）
 ```
 
 保持代码简洁、职责清晰；简单状态操作集中管理，复杂变更单独成模块。界面逻辑不进入核心，不为拆分增加无必要的封装。
 
 单轮执行由 LangGraph 编排，主、子 Agent 共用同一张图。模型流式事件、顺序工具批次、用户引导和历史存储继续使用现有运行层；单轮图不启用 checkpoint。
+
+## 仓库与部署边界
+
+同一套代码可运行本地 CLI/Web 或隔离的企业 Web，不需要维护两套应用。
+Git 跟踪源码、依赖声明、通用模板、合成测试和使用说明。实际的模型目录、账号与权限配置、密钥、数据库、日志、构建制品，以及绑定主机的发布、隧道、systemd 和回滚手册留在实例目录或本机忽略的 `local/`，不随代码推送。`deploy/` 不是某台服务器的备份。
+
+可选组件：[企业 Web 与执行隔离](deploy/enterprise/README.md)、[云模型网关](services/model_gateway/README.md)、[BGE 嵌入](services/bge_embedding/README.md)、[BGE 重排](services/bge_reranker/README.md)、[MCP 客户端](agent/tools/mcp/README.md)。企业 Web 不继承本地实例工具；可由部署方为登录账号按白名单启用企业 MCP 与隔离文件发送。
 
 ## 安装与运行
 
@@ -32,7 +41,11 @@ config.yaml      CLI/Web 共用配置
 conda create -n chat-ai-py313 python=3.13.2 'sqlite>=3.51.3' pip
 conda activate chat-ai-py313
 python -m pip install -e .
+cp -n config.example.yaml config.yaml
+cp -n agent/model/providers/providers.example.yaml agent/model/providers/providers.yaml
 ```
+
+编辑本地 `providers.yaml`，填入已授权的模型端点和模型 ID；如果需要凭据，只通过环境注入。示例域名不会连接真实模型。
 
 ### Web 使用
 
@@ -53,7 +66,7 @@ python -m uvicorn agent.web.app:app --host 127.0.0.1 --port 8764
 嵌入非主线程的 ASGI 服务应由宿主负责取消长连接；若部署环境还包含可能阻塞的
 第三方请求，可额外设置 `--timeout-graceful-shutdown 10` 作为退出时间上限。
 退出回归测试（独立随机端口、临时配置与 storage，不访问模型）：
-`python -m unittest discover -s tests -p 'test_web_shutdown.py' -v`。
+`python -m tests discover -s tests -p 'test_web_shutdown.py' -v`。
 
 访问 `http://127.0.0.1:8764`，后端同时提供构建后的页面、静态资源与 `/api`。
 前端开发可在 `agent/web/frontend/` 执行 `npm run dev`，访问 `http://127.0.0.1:5173`；Vite 默认将 `/api` 转到 `127.0.0.1:8764`。
@@ -77,8 +90,6 @@ python -m agent.cli.main "描述图片" --image /path/to/image.png
 
 ## 配置
 
-本开发副本 `chat_ai_test` 当前将**新会话默认模型**配置为 `gpt/gpt-6.2-sol`，**默认权限**配置为 `full_access`（完全访问，跳过工具审批，仍受工具和系统权限约束）。已有会话保留自身保存的模型和权限；显式配置、环境变量及会话选择仍遵循原有优先级。模型未被 API 发现为可用时仍使用下述原有回退策略，不保证强制使用离线模型。
-
 配置优先级：显式配置路径 → `CHAT_AI_CONFIG` → 项目 `config.yaml`。
 相对配置路径以配置文件所在目录为基准。每个会话（含子会话）自动使用 `storage/sessions/<session_id>/workspace/` 作为 Bash 和文件工具的工作目录；`storage` 由 `storage_dir` 决定。旧的全局工作目录不迁移。
 
@@ -100,9 +111,9 @@ python -m agent.cli.main "描述图片" --image /path/to/image.png
 ```yaml
 mcp:
   remote_windows:
-    url: http://127.0.0.1:8767/mcp
+    url: https://windows-tools.example.invalid/mcp
   web:
-    url: http://127.0.0.1:8766/mcp
+    url: https://search-tools.example.invalid/mcp
     search:
       context_chars: 200
 ```
@@ -112,11 +123,11 @@ MCP 配置统一使用上述结构，不再接受直接写 URL 字符串的旧�
 
 - 顶层 `default_provider` 选择默认供应商；`providers.<名称>` 保留 `display_name`、`base_url`、`default_model`、`token_counter` 等连接与部署配置。`base_url_env` 可覆盖部署地址，`api_key_env` 可指定密钥环境变量。
 - `providers.<名称>.defaults` 保存 `thinking`、`vision` 等通用策略；`providers.<名称>.models` 仅保存按模型 ID 配置的覆盖项，不是在线模型清单。
-- GPT 和 DeepSeek 可通过仓库中的[独立 API 模型网关](services/model_gateway/README.md)连接。网关独立安装、启动和更新，`chat_ai` 不负责启动它。本地模型仍使用原 OpenAI 兼容地址；不需要迁移本地模型服务或 KVM 网关。
+- GPT 和 DeepSeek 可通过仓库中的[独立 API 模型网关](services/model_gateway/README.md)连接。网关独立安装、启动和更新，`chat_ai` 不负责启动它。本地模型仍使用原 OpenAI 兼容地址。
 
-刷新时，每个供应商只发一次 `GET /models`。模型是否在线、可选推理等级 `reasoning_efforts`、默认等级 `default_reasoning_effort` 都来自这份响应，应用不再维护等级表。缺少等级的在线模型仍可选择；仅有多个可选等级时显示滑条。会话内选择写入 `model.changed`，浏览器也按模型记忆偏好。部署在非默认端口时，可用 `CHAT_AI_GPT_BASE_URL`、`CHAT_AI_GPT_RES_BASE_URL` 和 `CHAT_AI_DEEPSEEK_BASE_URL` 覆盖应用连接地址。
+刷新时，每个供应商只发一次 `GET /models`。模型是否在线、可选推理等级 `reasoning_efforts`、默认等级 `default_reasoning_effort` 都来自这份响应，应用不再维护等级表。缺少等级的在线模型仍可选择；仅有多个可选等级时显示滑条。会话内选择写入 `model.changed`，浏览器也按模型记忆偏好。如配置了 `base_url_env`，其对应环境变量可覆盖连接地址。
 
-视觉能力从同一次 `/models` 响应读取：优先采用明确的布尔 `vision`，否则看 `input_modalities` 是否包含 `image`；图片输出或生图接口不等于支持图片输入。没有声明时默认不启用，可通过 `providers.yaml` 的 `vision` 人工覆盖。GPT 上游目前没有声明输入类型，已用图像输入验证的 `gpt-6.2-sol` 在本配置中显式启用。应用的 `/api/models` 返回生效后的 `vision`，和读图工具用的是同一规则。
+视觉能力从同一次 `/models` 响应读取：优先采用明确的布尔 `vision`，否则看 `input_modalities` 是否包含 `image`；图片输出或生图接口不等于支持图片输入。没有声明时默认不启用，可通过 `providers.yaml` 的 `vision` 人工覆盖。应用的 `/api/models` 返回生效后的 `vision`，和读图工具用的是同一规则。
 
 | 事件 | 重新读取 providers YAML | 查询模型 API `/models` | 写回 YAML |
 |---|---|---|---|
@@ -132,14 +143,7 @@ MCP 配置统一使用上述结构，不再接受直接写 URL 字符串的旧�
 
 `providers.yaml` 的 `providers.<provider>.models.<model-id>` 可按模型配置 `protocol: responses` 和 `video: true`。`protocol` 决定文本、图像、工具、视频都走哪个接口；`video` 决定是否附上原视频。也可在 Responses 模型未显式设置 `video` 时，由 `/models` 的 `video` 或 `input_modalities` 决定。`video: false` 可覆盖上游声明；Chat Completions 目前没有内联视频实现，不会因能力标记改变协议。
 
-Passion8 在模型选择器里分为两组：
-
-| 网页分组 | 网关入口 | 上游 Key | `gpt-6.3-astra` |
-|---|---|---|---|
-| `GPT (passion8.cc/chat)` | `/gpt-chat/v1` | 普通 Key | Chat Completions，文本和图片，不直传视频 |
-| `GPT (passion8.cc/res)` | `/gpt-res/v1` | 专用 Key | Responses，文本、图片和原生 MP4 |
-
-两组分别用自己的 Key 查询 `/models` 和发请求。只有该组发现的模型才会出现在选择器里；同名模型可分开手选，专线不可用时不自动切到普通线路。`（专）` 只标记专线，不代表实时健康。升级后，未记录显式线路的旧 `gpt-6.3-astra` 会话保留在专线；之后手动选普通组会记住新线路。
+可将同一供应商拆成 Chat Completions 和 Responses 两个 provider，分别配置端点和凭据。模型选择按发现结果分组，不因同名而合并，也不会静默换线。`（专）` 仅标记专用线路，不代表健康；历史线路迁移可按需用 `restore_model_routes` 声明。
 
 其他 provider 仍默认走 Chat Completions。未来使用同一 Responses 内联 `input_video` 格式的模型，只要加上 `protocol: responses` 和 `video: true`，就不用改应用代码。配置不会把未发现的模型变成可选项；供应商/API 网关须开放相应的 `/responses` 路由并支持该内联格式。
 
@@ -154,24 +158,15 @@ Passion8 在模型选择器里分为两组：
 触发保护会在组装、记录当前片段及执行工具前报参数生成错误，并关闭模型流；不执行截断参数，不自动重试或修改参数。工具执行时长不受上述参数生成保护限制。
 Chat Completions 和 Responses 不对工具参数生成设置额外硬截止，也不改变工具自身的执行限制。等待首包或有有效输出时显示「正在思考…」；长时间无进展只提示「等待模型响应…」，不会因提示而中断。确认连接中断或缺少结束帧后，Agent 在原轮次自动续接一次，保留文字和已有工具结果，丢弃未完成调用。若本轮已经派发工具，续接仅生成回复，不再次执行操作。连接仍无法恢复时，Web 提供「继续本轮」，不必重发原消息。
 
-回归入口：`python -m unittest tests.test_model_stream_guard -v`。
+回归入口：`python -m tests tests.test_model_stream_guard -v`。
 
 ### 模型与网页网络边界
 
 模型 HTTP 客户端（聊天、上下文整理、模板和 token 计数）及 `/models` 发现统一忽略环境代理，直连配置的模型网关；不按 URL 猜测是否内网，也不在直连失败时自动回退代理。SDK 原有超时、重试和连接复用策略保留。
 
-```text
-chat_ai → 云模型网关 → 固定云模型上游（直连）
-        → 本地模型网关 → 本地模型（直连）
-        → Web MCP → SearXNG → Linux 网络规则 → 公网 HTTP/HTTPS
-```
+网页搜索由独立 Web MCP 服务提供；应用的模型直连规则不作用于该服务。部署方应分别限定工具与模型网关的目标、出站范围和代理策略，不让实例凭据或模型端口对用户开放。
 
-部署时应用、模型网关和模型服务应清除大小写 HTTP/HTTPS/ALL/FTP/RSYNC_PROXY，并设置 `NO_PROXY=*`、`no_proxy=*`，避免子进程继承代理。网关还需在自身 HTTP 客户端设置 `trust_env=False` 并使用固定上游；只修改 chat_ai 不能改变网关到上游的路径。
-SearXNG 普通搜索不使用 HTTP 代理：Linux 内核在其独立网络空间拒绝私有、回环、链路本地和保留目标及 IPv6，仅放行公网 80/443、Docker DNS 和固定 Valkey 依赖。规则就绪后才启动搜索进程，恢复正常 TLS 校验。该限制不作用于 chat_ai 或模型服务。
-
-Web MCP 的增强搜索直接连接固定 DeepSeek API，默认抓取直接访问指定网页，增强抓取由 DeepSeek 服务端执行；这些路径均忽略环境代理，不使用专用代理，也不套用 SearXNG 的公网限制。安装依赖和拉取代码可在部署进程中使用代理，不传给应用运行进程。其他本地工具和动态 MCP 不由模型 HTTP 策略统一接管。
-
-回归检查：`python -m unittest tests.test_model_direct_network -v`。直连公网的链路故障仍会导致模型请求失败，此边界不会自动修复外网不稳定。
+回归检查：`python -m tests tests.test_model_direct_network -v`。直连公网的链路故障仍会导致模型请求失败，此边界不会自动修复外网不稳定。
 
 ### 工作区文件链接
 
@@ -204,13 +199,13 @@ Web 提供只读文件路由：会话工作区的真实绝对路径就是 URL �
 - **引导**：Web 运行中回车先加入前端队列，可编辑或删除，点击“引导”才发送后端；运行结束后输入框直接发送普通消息，包括撤回编辑的内容，不受已有队列影响。队列中其他内容保留，不自动发送。CLI 回车直接提交。完整工具组回执补齐后再交付模型，已提交消息不可修改。
 - **工具图片**：工具结果不再携带自动展示用的 `images`；MCP 图片保存后返回附件路径和 Markdown 引用，支持视觉时继续通过 `model_images` 提供给模型。正文只在助手明确引用 Markdown 时展示图片，报告不会自动追加图片；点击消息或输入区的图片缩略图，可在当前页面预览大图、下载或在新标签页打开原图；展开 `read_image` 工具卡后也可同样预览。
 - **图片**：支持 PNG/JPEG/WebP；`read_image` 供模型读图并返回会话附件路径与 Markdown 引用；要展示给用户时，将返回的 Markdown 原样放入回复或报告，仅检查不自动展示。实际视觉能力和图片数量上限由所选模型决定。
-- **新会话草稿**：每个标签页保留一份本地草稿，点击“新会话”只返回草稿，不创建后端会话。文字随标签页保存，切换历史或刷新后可恢复；图片、文件和文件夹仅在当前页面内存中保留，刷新后需重新选择。首次发送才创建会话、上传附件并发送；失败保留草稿，同一页面内重试复用已创建的会话和已成功上传的附件。草稿可选择模型和权限；模型初始显示服务端按原有可用性规则选出的默认模型（当前配置优先 `gpt/gpt-6.2-sol`），手动选择后不被刷新覆盖；权限初始为“完全访问”，可切换为“审计”。
+- **新会话草稿**：每个标签页保留一份本地草稿，点击“新会话”只返回草稿，不创建后端会话。文字随标签页保存，切换历史或刷新后可恢复；图片、文件和文件夹仅在当前页面内存中保留，刷新后需重新选择。首次发送才创建会话、上传附件并发送；失败保留草稿，同一页面内重试复用已创建的会话和已成功上传的附件。草稿可选择模型和权限；模型初始显示服务端按原有可用性规则选出的默认模型，手动选择后不被刷新覆盖；权限初始来自 `approval.mode`，可按实例权限切换。
 - **历史**：会话列表只读摘要、隐藏尚未发送的空会话（不删除旧数据），首次载入及后续每页通过日志索引读取约 1000 个事件并补齐轮次，再由 SSE 接续；可见历史不足一屏时最多自动补 3 页，失败或用户开始查看历史后停止自动补，更多历史通过按钮加载，分页不再以模型上下文压缩点分段；刷新恢复当前非空会话，否则显示本地草稿。删除主会话会一并删除已结束的子会话、报告和会话工作区，并在当前会话被删除时返回草稿；有运行任务则提示先停止。
 - **会话归档**：归档时自动取消置顶，取消归档后回到普通历史，不恢复置顶。归档目录按归档时间（Asia/Shanghai）分日期，日期及日内会话均按归档时间倒序，仅默认展开最近一组；日期组可以单独折叠。归档会话只提供重命名、取消归档和删除。首次归档由服务端记录时间，重复归档或改名不刷新时间，取消后再次归档记录新时间；旧归档没有时间的记录列在“归档时间未知”，不使用创建或更新时间代替。日期仅为界面分组，不创建磁盘目录。
 - **会话状态与未读**：历史/置顶/归档列表中，每个会话只显示一个状态标识：运行中为旋转圆环，未读失败为红色感叹号，其他未读为蓝点；已读且未运行不显示标识。已读游标仅保存在当前页面内存，首次加载时已有内容默认已读；刷新或重新打开页面会重新建立基线，不追溯离线期间的未读。页面保持打开后新增的内容才参与未读提醒；当前会话已加载、页面可见且窗口有焦点时自动标为已读。未读依据助手活动序号，而非改名/置顶等元数据更新时间。列表每 5 秒刷新摘要，用于发现其他页面发起的任务和补同步；当前会话和后台运行的会话共享一条 SSE，切走对话不会停止更新。摘要先到时，会先在后台补齐正文，未读标记等正文同步到对应事件序号后再显示。对话内保留“正在执行…”提示，等待审批时显示“等待审批…”；执行结束后隐藏，不影响列表状态标识。失败原因、审批和工具详情保持可见。
 - **运行时通知兼容**：所有模型在请求边界保留首条 system，将后续系统通知原位转换为带 `[Runtime notice]` 标记的 user 内容，并在首条提示词说明处理规则与数据权限边界；发送与 token 计数共用转换。会话状态、事件和历史不变，通知不会因此成为用户聊天气泡。
 - **时间**：每个新 turn 开始时按 Asia/Shanghai 读取一次系统时间，以隐式 system 消息提供给模型；同一 turn 的模型/工具循环及用户引导不重复注入。时间快照随 turn.started 内部事件保存，恢复时保留原值；Web/CLI 不将它渲染为聊天消息。
-- **MCP**：创建 Agent 时按配置发现工具，每个服务连接、初始化与发现合计超时 1 秒。失败只跳过对应服务；用户明确提供新的 HTTP(S) MCP 地址，或本地已安装 Skill 为当前任务启动服务并返回本机回环地址时，可用 `enable_mcp(url)` 主动接入（审计模式下仍需审批）；不要求将地址写入配置。AKShare Skill 随项目携带，共用 Agent 的项目 Python 环境，在本机按需启动原版 AKTools，保留完整接口，使用启动结果返回的实际地址，不依赖固定 Conda 名称、常驻服务或宿主机转发。连接成功后仅在整批工具调用结束后注册，供当前用户请求的下一次模型调用使用；成功接入的地址会随会话恢复，重复启用不会再次发现；历史工具当前未注册时返回“当前工具不可用”，不阻塞普通对话。
+- **MCP**：创建 Agent 时按配置发现工具，每个服务连接、初始化与发现合计超时 1 秒。失败只跳过对应服务；用户明确提供新的 HTTP(S) MCP 地址，或本地已安装 Skill 为当前任务启动服务并返回本机回环地址时，可用 `enable_mcp(url)` 主动接入（审计模式下仍需审批）；不要求将地址写入配置。已安装的 AKShare Skill，共用 Agent 的项目 Python 环境，在本机按需启动原版 AKTools，保留完整接口，使用启动结果返回的实际地址，不依赖固定 Conda 名称、常驻服务或宿主机转发。连接成功后仅在整批工具调用结束后注册，供当前用户请求的下一次模型调用使用；成功接入的地址会随会话恢复，重复启用不会再次发现；历史工具当前未注册时返回“当前工具不可用”，不阻塞普通对话。
 
 CLI 常用命令：`/rename 名称`、`/access audit|full_access`、`/approvals`、`/approve ID`、`/reject ID`、`/stop`、`/image 路径`、`/images`、`/send`。
 
@@ -236,24 +231,26 @@ Web 用一条 SSE 连接接收多个会话的下行事件：初始化 → 历史
 
 备份包括整个 storage 目录。最简单的方法是停服务后复制；运行中数据库备份使用 SQLite backup API，不能只复制主数据库文件而遗漏 WAL。图片与报告需配套备份。
 
-## 开发检查与后续方向
+## 开发检查
 
 后端在项目根目录执行；前端在 `agent/web/frontend/` 执行：
 
 ```bash
-python -m unittest discover -s tests -v
+python -m tests
 # 前端目录
 npm test
 npm run build
 ```
 
-本开发副本默认修改 `chat_ai_test`；不自动发布至其他副本。
+`python -m tests` 使用临时配置、假模型端点与临时存储，不需要本机 `config.yaml` 或真实会话。
 
 ### Skill 的发现、使用与权限
 
+Skill 检索仅在日用模式提供。企业模式不注册 `search_skills`，发布制品不包含检索模块、Skill 原文或 SQLite 索引。
+
 `search_skills` 从本机 SQLite 索引检索 Skill。索引以 `skills/` 下的各级 `SKILL.md` 为入口，沿目录内 Markdown 链接收集正文。索引按标题和长度分块，保存相对路径、行号、BM25 词项和 BGE-M3 向量。检索通过 LangGraph 融合 BM25 与语义候选，再调用 `bge-reranker-v2-m3` 重排。选用 Skill 时读取完整入口及相关原文。
 
-在已启动 BGE-M3 CPU 服务的项目环境中构建或更新索引。
+在已配置且就绪的 BGE-M3 服务环境中构建或更新索引。
 
 ```bash
 python -m agent.workflows.skill_search.index
@@ -272,7 +269,7 @@ python -m agent.workflows.skill_search.index
 
 ### Skill 的 Git 管理
 
-本工作树的 `skills/`、`skills_back/` 与 `storage/` 由 `.gitignore` 忽略。部署时按目标机器维护 Markdown、脚本与对应的 SQLite 索引。
+本工作树的 `skills/`、`skills_back/` 与 `storage/` 由 `.gitignore` 忽略。在日用实例本机维护 Markdown、脚本与对应的 SQLite 索引，不复制到企业实例。
 
 ### 网页搜索
 
@@ -284,6 +281,6 @@ python -m agent.workflows.skill_search.index
 
 网页搜索预览最多 200 行，单行最多 2,048 字符，整次最多 8,000 字符，含标题、URL 和文件定位。非时效查询的 `limit` 小于 10 时，前 `limit` 条优先展示能放入预算的来源全文。时效查询和超出全文预览预算的页面使用原文摘录，`limit` 达到 10 时也使用摘录。其余条目在预算内展示短摘录。正文视图和索引支持分页，留存所有有正文的候选。
 
-宿主机使用 `services/bge_reranker/bge-reranker.service` 启动本地推理服务，监听 `127.0.0.1:8779`，读取 `~/mydisk/models/bge-reranker-v2-m3`。运行环境需要 CUDA 版 PyTorch、Transformers、FastAPI 和 Uvicorn。`GET /health` 可检查模型是否已加载。其他实例可在配置里填写各自的服务地址。
+重排服务的启动与就绪检查见 [BGE 重排](services/bge_reranker/README.md)。[企业网页重排](deploy/enterprise/README.md#网页搜索重排不含-skill-检索)保留相同算法，通过独立 MCP 白名单和 `enterprise.web_rerank_url` 启用，不引入 Skill 检索。
 
 仅在认为有必要时使用 `search_skills`，例如用户指引或缺少资源；已有上下文足够则直接继续，不重复查询。搜索摘录不能代替选用 Skill 后的完整规则。

@@ -1,9 +1,9 @@
-# Optional cloud API gateway; does not use the existing host gateway port (18100).
+# Example only: copy to config.yaml and set authorized upstream URLs.
 host: 127.0.0.1
 port: 18101
 providers:
   gpt:
-    base_url: https://passion8.cc/v1
+    base_url: https://gpt.example.invalid/v1
     api_key_env: GPT_API_KEY
     # Optional: route only this exact chat model ID through its own key.
     # api_key_env_by_model:
@@ -27,17 +27,17 @@ providers:
         default_reasoning_effort: medium
       codex-auto-review: *gpt_medium
   gpt-chat:
-    base_url: https://passion8.cc/v1
+    base_url: https://gpt.example.invalid/v1
     api_key_env: GPT_API_KEY
     protocol: chat
     reasoning_fallback: *gpt_levels
   gpt-res:
-    base_url: https://passion8.cc/v1
+    base_url: https://gpt.example.invalid/v1
     api_key_env: GPT63_API_KEY
     protocol: responses
     dedicated_route: true
     reasoning_fallback:
       gpt-6.3-astra: *astra_levels
   deepseek:
-    base_url: https://api.deepseek.com/v1
+    base_url: https://deepseek.example.invalid/v1
     api_key_env: DEEPSEEK_API_KEY

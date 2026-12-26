@@ -92,7 +92,7 @@ function Workspace({ account }: { account?: EnterpriseIdentity }) {
             onAccessChange={isDraft ? newConversation.setAccessMode : approvals.setMode}
             approvals={<ApprovalPanel requests={approvals.snapshot?.pending ?? []} sessionId={sessions.selected}
               disabled={approvals.pending} onDecide={approvals.decide} onStop={approvals.stop} />}
-            contextUsage={conversation.contextUsage} readOnly={readOnly} sandbox={Boolean(account)}
+            contextUsage={conversation.contextUsage} readOnly={readOnly} sandbox={Boolean(account)} enterpriseFiles={account?.files_enabled === true}
             busy={!isDraft && conversation.busy} pending={isDraft ? draftSending ? 'send' : null : conversation.pending} model={isDraft ? newConversation.model : conversation.model} models={sessions.models}
             modelsRefreshing={sessions.modelsRefreshing} modelsError={sessions.modelsError} onRefreshModels={sessions.refreshModels}
             sessionId={sessions.selected} images={conversation.images} onUploaded={conversation.registerImage}

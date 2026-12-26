@@ -119,7 +119,8 @@ class EnterpriseAccessTests(TestCase):
                 if not enabled:
                     self.assertEqual(call[3], [])
                     self.assertIn('No tools', call[2][0]['content'])
-                self.assertNotIn('enable_mcp', [tool['function']['name'] for tool in call[3]])
+                self.assertFalse({'enable_mcp', 'search_skills'} & {tool['function']['name'] for tool in call[3]})
+                self.assertIn('不可用', self.registry.get(session).agent.tools.call('search_skills', {'query': 'test'}))
                 events = self.registry.get(session).session.events.read()
                 self.assertEqual(events[-1]['type'], 'turn.completed', events[-1])
                 self.assertEqual(events[-1]['answer'], 'model reply')
@@ -349,3 +350,58 @@ class EnterpriseExecutionTests(EnterpriseAccessTests):
         self.assertEqual(self.client.post(url, json=payload, headers=self.bob).status_code, 403)
         with self.assertRaisesRegex(RuntimeError, 'Isolated execution'):
             self.registry.delegate(self.b, 'not enabled yet')
+
+
+class EnterpriseFeatureTests(TestCase):
+    setUp = EnterpriseAccessTests.setUp
+    close_registry = EnterpriseAccessTests.close_registry
+    settings = replace(EnterpriseExecutionTests.settings, file_uploads=True, mcp={
+        'reference': {'url': 'https://tools.example.invalid/mcp', 'tools': ['lookup']},
+    })
+
+    def test_member_upload_reaches_only_its_sandbox(self):
+        from agent.enterprise.sandbox import Sandbox
+
+        base = f'/api/sessions/{self.b}'
+        self.assertTrue(self.client.get('/api/account', headers=self.bob).json()['files_enabled'])
+        data = {'file': ('hello.txt', b'file content')}
+        self.assertEqual(self.client.post(base + '/files', headers=self.alice, files=data).status_code, 404)
+        self.assertEqual(self.client.post(base + '/files', headers=self.bob, files={
+            'file': ('oversize.bin', b'x' * (4 * 1024 * 1024 + 1)),
+        }).status_code, 413)
+        response = self.client.post(base + '/files', headers=self.bob, files=data)
+        self.assertEqual(response.status_code, 200, response.text)
+        file = response.json()['file']
+        self.assertNotIn('path', file)
+        identifier = file['id']
+        target = f'/workspace/.uploads/{identifier}.txt'
+        with (patch.object(Sandbox, 'import_attachment', autospec=True, return_value=target) as relay,
+              patch('agent.tools.mcp.client.McpClient._list', return_value=[]),
+              patch('agent.model.catalog.ModelCatalog.get_binding', return_value=(object(), object())),
+              patch('agent.workflows.turn.nodes.stream', return_value=iter([ModelChunk(content='ok', finish_reason='stop')]))):
+            request = {'client_message_id': str(uuid4()), 'files': [identifier], 'content': 'read this'}
+            foreign = self.client.post(f'/api/sessions/{self.a}/messages', headers=self.alice, json=request)
+            self.assertEqual(foreign.status_code, 404)
+            relay.assert_not_called()
+            for _ in range(2):
+                result = self.client.post(base + '/messages', json=request, headers=self.bob)
+                self.assertEqual(result.status_code, 200, result.text)
+                self.registry.wait()
+            rt = self.registry.get(self.b)
+            relay.assert_called_once_with(rt.sandbox, f'{identifier}.txt', b'file content')
+            start = next(e for e in rt.session.events.read() if e['type'] == 'turn.started')
+            self.assertIn(target, start['prompt'])
+            self.assertNotIn(str(self.root), start['prompt'])
+
+    def test_member_gets_only_reviewed_mcp_tools(self):
+        from types import SimpleNamespace
+
+        rt = self.registry.get(self.b)
+        specs = [SimpleNamespace(name=name, description='', input_schema={}) for name in ('lookup', 'not_allowed')]
+        with patch('agent.tools.mcp.client.McpClient._list', return_value=specs) as discover:
+            rt.session.events.append('mcp.enabled', alias='dynamic_ignored', url='https://other.invalid/mcp')
+            tools = rt.agent.tools
+        discover.assert_called_once_with('https://tools.example.invalid/mcp')
+        self.assertIn('mcp_reference_lookup', {item['function']['name'] for item in tools.schemas})
+        self.assertIn('不可用', tools.call('mcp_reference_not_allowed', {}))
+        self.assertIn('不可用', tools.call('enable_mcp', {'url': 'https://other.invalid/mcp'}))

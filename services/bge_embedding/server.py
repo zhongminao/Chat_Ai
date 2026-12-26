@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 import torch
 from transformers import AutoModel, AutoTokenizer
 
-MODEL_DIR = Path(os.environ.get("BGE_EMBED_MODEL_DIR", Path.home() / "mydisk/models/bge-m3"))
+MODEL_DIR = Path(os.environ["BGE_EMBED_MODEL_DIR"])
 MAX_TOKENS = 1024
 BATCH_SIZE = int(os.environ.get("BGE_EMBED_BATCH_SIZE", "4"))
 inference_lock = Lock()

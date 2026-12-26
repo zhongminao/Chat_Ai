@@ -93,7 +93,8 @@ def account_info(request: Request, response: Response, account: Account):
     response.headers['Cache-Control'] = 'no-store'
     if account is None:
         return {'mode': 'local'}
-    return {'mode': 'enterprise', 'tools_enabled': _account_service(request).settings.sandbox is not None,
+    return {'mode': 'enterprise', 'files_enabled': request.app.state.file_uploads and account['role'] != 'guest',
+            'tools_enabled': _account_service(request).settings.sandbox is not None,
             **{key: account[key] for key in ('id', 'name', 'role')}}
 
 

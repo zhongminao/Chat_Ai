@@ -137,6 +137,34 @@ class PromptConfigTests(unittest.TestCase):
         self.data["mcp"] = {}
         self.assertEqual(self.config().mcp, {})
 
+    def test_enterprise_ignores_daily_skill_search_settings(self):
+        self.data['skill_search'] = {'embed_url': 'https://daily.example/embed',
+                                     'rerank_url': 'https://daily.example/rerank'}
+        self.assertEqual(self.config().skill_search, self.data['skill_search'])
+        self.data['enterprise'] = {'issuer': 'https://id.example/realm', 'origin': 'https://chat.example',
+                                   'bootstrap_subject': 'admin'}
+        with patch.dict(os.environ, {'CHAT_AI_ENTERPRISE_PROXY_SECRET': 'test-only-' * 4}):
+            self.assertEqual(self.config().skill_search, {})
+
+    def test_enterprise_web_reranks_only_with_a_trusted_endpoint_and_allowed_search(self):
+        enterprise = {'issuer': 'https://id.example/realm', 'origin': 'https://chat.example',
+                      'bootstrap_subject': 'admin'}
+        self.data['enterprise'] = enterprise
+        self.data['mcp'] = {'web': {'url': 'https://daily.example/mcp',
+                                    'search': {'rerank_url': 'https://daily.example/rerank'}}}
+        with patch.dict(os.environ, {'CHAT_AI_ENTERPRISE_PROXY_SECRET': 'test-only-' * 4}):
+            self.assertEqual(self.config().enterprise.web_rerank_url, '')
+            enterprise['web_rerank_url'] = 'http://127.0.0.1:8779/rerank'
+            with self.assertRaisesRegex(ValueError, 'enterprise.mcp.web search'):
+                self.config()
+            enterprise['mcp'] = {'web': {'url': 'https://public.example/mcp', 'tools': ['search']}}
+            self.assertEqual(self.config().enterprise.web_rerank_url, enterprise['web_rerank_url'])
+            for url in (None, 'http://192.0.2.20/rerank', 'https://user@public.example/rerank',
+                        'https://public.example/rerank?url=x', 'https://public.example/rerank#redirect'):
+                with self.subTest(url=url), self.assertRaisesRegex(ValueError, 'enterprise.web_rerank_url'):
+                    enterprise['web_rerank_url'] = url
+                    self.config()
+
     def test_invalid_mcp_configuration_is_rejected(self):
         for servers in [{"web": "http://web/mcp"}, {"web": {}}, {"web": {"url": " "}},
                         {"web": {"url": "http://web/mcp", "search": None}}]:

@@ -10,14 +10,10 @@
 
 支持 MCP `image` 内联内容，不自动下载 URL，也不访问其他主机返回的文件路径。远程 Windows 读图工具必须返回图片字节，而不是仅返回 `D:/...` 路径。
 
-本地 Windows MCP 位于 `D:\code\IM_Opt\local_mcp`，默认监听 `127.0.0.1:8767/mcp`。端口转发完成后，在根目录 `config.yaml` 的 `mcp` 块增加服务器可达的 URL，然后重启 `chat_ai` 并开启新会话。未建立转发前不修改生产 MCP 配置。
+在本地实例配置 `mcp.<别名>.url`，地址和凭据由部署方管理。连接需由应用进程可达，配置修改后重启并新建会话。企业模式不继承日用 MCP 或会话动态接入；游客和登录账号仅可使用部署方配置的[企业服务与工具白名单](../../../deploy/enterprise/README.md#按实例开启文件和-mcp)。
 
-验证：
+离线验证：
 
 ```bash
-python -m unittest discover -s tests -p 'test_mcp_images.py' -v
-# 同时检查现有搜索 MCP（需要 127.0.0.1:8766 正常运行）：
-CHAT_AI_TEST_SEARCH=1 python -m unittest discover -s tests -p 'test_mcp_images.py' -v
+python -m tests tests.test_mcp_images -v
 ```
-
-独立 Web MCP 服务端位于 `/home/zhong/mydisk/services/web-mcp/web.py`，本目录只维护客户端与结果转换。

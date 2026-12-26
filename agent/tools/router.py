@@ -8,9 +8,6 @@ from typing import Any
 
 from ..core.cancellation import ExecutionContext, RunCancelled
 from ..storage.images import ImageStore
-from ..workflows.skill_search.graph import search_skills
-from ..workflows.skill_search.index import EMBED_URL, INDEX_NAME, RERANK_URL
-from ..workflows.skill_search.nodes import SkillContext
 from ..workflows.web_search.graph import prepare_web_search
 from ..workflows.web_search.nodes import web_search_output
 from .executor import execute
@@ -35,7 +32,7 @@ class ToolRouter:
         self.read_file_config = read_file_config or {}
         self.web_search_config = web_search_config or {}
         self.skill_search_config = skill_search_config or {}
-        self.skill_index = Path(storage_dir or SKILLS_ROOT.parent / "storage") / INDEX_NAME
+        self.storage_dir = Path(storage_dir or SKILLS_ROOT.parent / "storage")
         self.registry = registry
         self.session_id = session_id
         self.approval = approval
@@ -50,23 +47,24 @@ class ToolRouter:
         if text_only:
             self.schemas = []
             return
-        schemas = TOOL_SCHEMAS + (mcp.schemas if mcp else [])
+        schemas = TOOL_SCHEMAS
         if sandbox is not None:
             from ..enterprise.runner import TOOL_NAMES
             schemas = [schema for schema in schemas if schema['function']['name'] in TOOL_NAMES]
-        self.schemas = deepcopy(schemas)
+        self.schemas = deepcopy(schemas + (mcp.schemas if mcp else []))
         for schema in self.schemas:
             if schema["function"]["name"] == "read_file":
                 schema["function"]["parameters"]["properties"]["limit"]["default"] = self.read_file_config.get("limit", 50)
             fn = schema["function"]
-            if mcp and mcp.tools.get(fn["name"]) == ("web", "search"):
-                fn["description"] = (
-                    "搜索网页。默认 SearXNG，自动抓取前 15 个不同链接的正文。"
-                    "外网搜索请设置 enhanced=true，使用付费 DeepSeek Search 渠道并请求正文。"
-                    "查实时或指定时点的热搜时，以来源原文标注的榜单更新时间、采集时间或快照时间"
-                    "及对应排名为准。网页发布日期仅供参考。用户指定到分钟时，核对榜单的具体时分。"
-                    "无法确认榜单时点时，在回答中说明证据缺口。"
-                )
+            if self._is_web_search(fn["name"]):
+                if sandbox is None:
+                    fn["description"] = (
+                        "搜索网页。默认 SearXNG，自动抓取前 15 个不同链接的正文。"
+                        "外网搜索请设置 enhanced=true，使用付费 DeepSeek Search 渠道并请求正文。"
+                        "查实时或指定时点的热搜时，以来源原文标注的榜单更新时间、采集时间或快照时间"
+                        "及对应排名为准。网页发布日期仅供参考。用户指定到分钟时，核对榜单的具体时分。"
+                        "无法确认榜单时点时，在回答中说明证据缺口。"
+                    )
                 limit_schema = fn.get("parameters", {}).get("properties", {}).get("limit")
                 if limit_schema is not None:
                     limit_schema["description"] = (
@@ -82,6 +80,10 @@ class ToolRouter:
             self.schemas.append(WATCH_SCHEMA)
         if registry is not None and session_id:
             self.schemas.extend([NOTIFY_SCHEMA, INBOX_SCHEMA, READ_MAIL_SCHEMA])
+
+    def _is_web_search(self, name: str) -> bool:
+        return (self.mcp is not None and self.mcp.tools.get(name) == ("web", "search")
+                and (self.sandbox is None or bool(self.web_search_config.get("rerank_url"))))
 
     def commit_pending_tools(self) -> list[tuple[str, str]]:
         if not self.pending_tools:
@@ -164,8 +166,12 @@ class ToolRouter:
             if name == "enable_mcp":
                 return self.enable_mcp(**arguments)
             if name == "search_skills":
+                from ..workflows.skill_search.graph import search_skills
+                from ..workflows.skill_search.index import EMBED_URL, INDEX_NAME, RERANK_URL
+                from ..workflows.skill_search.nodes import SkillContext
+
                 return search_skills(SkillContext(
-                    SKILLS_ROOT, self.skill_index,
+                    SKILLS_ROOT, self.storage_dir / INDEX_NAME,
                     self.skill_search_config.get("embed_url", EMBED_URL),
                     self.skill_search_config.get("rerank_url", RERANK_URL), context,
                 ), **arguments)
@@ -177,7 +183,7 @@ class ToolRouter:
                     return json.dumps(handler(context=context, **arguments), ensure_ascii=False)
                 return handler(context=context, **arguments) if name == "submit" else handler(**arguments)
             if is_mcp:
-                web_search = self.mcp.tools[name] == ("web", "search")
+                web_search = self._is_web_search(name)
                 detail_limit = arguments.get("limit", 5) if web_search else None
                 remote_arguments = arguments
                 if web_search:

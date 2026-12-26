@@ -1,10 +1,12 @@
 import asyncio
 import logging
 import threading
+from contextlib import asynccontextmanager
 from typing import Any
 
 from mcp import ClientSession, types
 from mcp.client.streamable_http import streamable_http_client
+from mcp.shared._httpx_utils import create_mcp_http_client
 
 from ...core.cancellation import ExecutionContext, RunCancelled
 
@@ -14,7 +16,8 @@ logger = logging.getLogger(__name__)
 
 
 class McpClient:
-    def __init__(self, servers: dict[str, str]):
+    def __init__(self, servers: dict[str, str], *, allowed_tools: dict[str, list[str]] | None = None):
+        self.allowed_tools = allowed_tools
         self.servers = dict(servers)
         self.tools: dict[str, tuple[str, str]] = {}
         self.schemas: list[dict[str, Any]] = []
@@ -25,6 +28,8 @@ class McpClient:
                 logger.warning("MCP %s unavailable; skipping its tools: %r", name, exc)
                 continue
             for tool in tools:
+                if allowed_tools is not None and tool.name not in allowed_tools[name]:
+                    continue
                 tool_name = f"mcp_{name}_{tool.name}"
                 self.tools[tool_name] = (name, tool.name)
                 self.schemas.append({
@@ -48,10 +53,22 @@ class McpClient:
             }})
         return tools, schemas
 
+    @asynccontextmanager
+    async def _transport(self, url):
+        if self.allowed_tools is None:
+            async with streamable_http_client(url) as streams:
+                yield streams
+        else:
+            # Use the same HTTP client class as the installed MCP SDK, with no ambient proxy.
+            async with create_mcp_http_client() as defaults:
+                async with type(defaults)(timeout=defaults.timeout, trust_env=False) as client:
+                    async with streamable_http_client(url, http_client=client) as streams:
+                        yield streams
+
     def _list(self, url: str):
         async def request():
             async with asyncio.timeout(DISCOVERY_TIMEOUT):
-                async with streamable_http_client(url) as (read, write):
+                async with self._transport(url) as (read, write):
                     async with ClientSession(read, write) as session:
                         await session.initialize()
                         return (await session.list_tools()).tools
@@ -67,11 +84,10 @@ class McpClient:
         url = self.servers[server]
         return run_tool(lambda: self._call(url, tool, arguments, context), context)
 
-    @staticmethod
-    async def _call(url: str, tool: str, arguments: dict[str, Any], context: ExecutionContext | None):
+    async def _call(self, url: str, tool: str, arguments: dict[str, Any], context: ExecutionContext | None):
         if context:
             context.cancellation.raise_if_cancelled()
-        async with streamable_http_client(url) as (read, write):
+        async with self._transport(url) as (read, write):
             async with ClientSession(read, write) as session:
                 await session.initialize()
                 result = await session.call_tool(tool, arguments)

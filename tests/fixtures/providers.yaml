@@ -1,0 +1,33 @@
+default_provider: gpt
+providers:
+  gpt:
+    base_url: http://127.0.0.1:1/gpt-chat/v1
+    base_url_env: CHAT_AI_GPT_BASE_URL
+    api_key_env: CHAT_AI_GPT_API_KEY
+    api_key_default: test-only
+    default_model: gpt-6.2-sol
+    restore_model_routes:
+      gpt-6.3-astra: gpt-res
+    models:
+      gpt-6.2-sol: {vision: true}
+      gpt-6.3-astra: {vision: true, video: false}
+  gpt-res:
+    adapter: gpt
+    base_url: http://127.0.0.1:1/gpt-res/v1
+    base_url_env: CHAT_AI_GPT_RES_BASE_URL
+    api_key_env: CHAT_AI_GPT_RES_API_KEY
+    api_key_default: test-only
+    default_model: gpt-6.3-astra
+    defaults: {protocol: responses}
+    models:
+      gpt-6.3-astra: {vision: true, video: true}
+  deepseek:
+    base_url: http://127.0.0.1:1/deepseek/v1
+    api_key_default: test-only
+    default_model: deepseek-flash
+  qwen:
+    base_url: http://127.0.0.1:1/qwen/v1
+    api_key_default: test-only
+    default_model: Qwen4-35B-A3B
+    models:
+      Qwen4-35B-A3B: {vision: true, context_window: 131072}

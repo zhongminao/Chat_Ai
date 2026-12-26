@@ -14,7 +14,7 @@ from agent.enterprise.settings import EnterpriseSettings
 from agent.web.events import initialize
 
 
-PROFILE = Path(__file__).resolve().parents[1] / 'deploy/enterprise/private/providers.json'
+PROFILE = Path(__file__).resolve().parent / 'fixtures/enterprise_providers.yaml'
 
 
 class EnterpriseModelResumeTests(unittest.TestCase):
@@ -25,12 +25,12 @@ class EnterpriseModelResumeTests(unittest.TestCase):
         local_status = None
 
         def discover(url, key, timeout):
-            if '18084' in url:
+            if '/local/' in url:
                 if local_status is None:
                     raise OSError('Qwen unavailable')
                 return {'data': [{'id': 'Qwen4-35B-A3B', 'status': {'value': local_status}}]}
             route = url.split('/')[3]
-            self.assertEqual(key, 'gateway')
+            self.assertEqual(key, 'test-gateway')
             return {'data': [{'id': name} for name in records[route]]}
 
         with patch.dict('os.environ', {'CHAT_AI_DEFAULT_PROVIDER': ''}):
@@ -53,10 +53,10 @@ class EnterpriseModelResumeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'not allowed'):
             catalog.resolve('gpt', 'unknown-upstream-model')
         for provider, name, protocol, endpoint in (
-            ('gpt', 'gpt-6.2-sol', 'chat_completions', '18100/gpt-chat/v1'),
-            ('gpt-res', 'gpt-6.3-astra', 'responses', '18100/gpt-res/v1'),
-            ('deepseek', 'deepseek-v4-pro', 'chat_completions', '18100/deepseek/v1'),
-            ('qwen', 'Qwen4-35B-A3B', 'chat_completions', '18084/v1'),
+            ('gpt', 'gpt-6.2-sol', 'chat_completions', '1/gpt-chat/v1'),
+            ('gpt-res', 'gpt-6.3-astra', 'responses', '1/gpt-res/v1'),
+            ('deepseek', 'deepseek-v4-pro', 'chat_completions', '1/deepseek/v1'),
+            ('qwen', 'Qwen4-35B-A3B', 'chat_completions', '1/local/v1'),
         ):
             target = catalog.resolve(provider, name)
             self.assertEqual(catalog.protocol(target.as_dict()), protocol)
@@ -64,7 +64,7 @@ class EnterpriseModelResumeTests(unittest.TestCase):
                 catalog.get_binding(target)
                 self.assertEqual(client.call_args.kwargs['base_url'], 'http://127.0.0.1:' + endpoint)
 
-    def test_private_profile_restores_runtime_and_sse_without_rewriting_history(self):
+    def test_enterprise_profile_restores_runtime_and_sse_without_rewriting_history(self):
         cloud = {'provider': 'gpt-res', 'name': 'retired-model', 'reasoning_effort': 'high'}
         local = {'provider': 'qwen', 'name': 'Qwen4-35B-A3B', 'thinking': 'disabled'}
         with tempfile.TemporaryDirectory() as directory, patch.dict('os.environ', {'CHAT_AI_DEFAULT_PROVIDER': ''}):

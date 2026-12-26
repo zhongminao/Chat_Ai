@@ -193,7 +193,7 @@ class ModelDiscoveryTests(unittest.TestCase):
         self.assertEqual(self.catalog.protocol({"provider": "gpt", "name": "chat-metadata-only"}), "chat_completions")
 
     def test_split_gpt_groups_keep_same_id_separate_if_dedicated_discovery_fails(self):
-        source = Path(__file__).resolve().parents[1] / "agent/model/providers/providers.yaml"
+        source = Path(__file__).resolve().parent / "fixtures/providers.yaml"
         providers = yaml.safe_load(source.read_text())["providers"]
         self.config["providers"] = {name: providers[name] for name in ("gpt", "gpt-res")}
         self.save()

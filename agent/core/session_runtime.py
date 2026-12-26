@@ -17,6 +17,7 @@ from ..agentsessionstate.commands import SwitchModel
 from ..agentsessionstate.state import AgentState, StateUpdate
 from ..agentsessionstate import transitions
 from ..workflows.turn.nodes import TurnContinuation, TurnStreamInterrupted
+from ..enterprise.attachments import prepare_message as prepare_sandbox_message
 from ..enterprise.sandbox import Sandbox, WORKSPACE
 from ..tools.approval import ApprovalGate
 from ..tools.processes import ProcessSessions
@@ -109,6 +110,14 @@ class SessionRuntime:
             raise ValueError("Child sessions are read-only; delegate another task instead")
         self.start(self.agent.prepare_input(content))
 
+    def _prepare_web_message(self, content, files):
+        store = FileStore(self.session.directory)
+        if self.registry.accounts and files:
+            content, attachments = prepare_sandbox_message(store, self.sandbox, content, files)
+            return content, [{k: v for k, v in record.items() if k != 'path'} for record in attachments], ()
+        content, attachments = store.prepare_message(content, files)
+        return content, attachments, FileStore.video_ids(attachments)
+
     def enqueue_web(self, identifier: str, content: str, images: list[str], files: list[str], *, account=None) -> dict:
         fingerprint = message_fingerprint(content, images, files)
         with self.lock:
@@ -122,11 +131,11 @@ class SessionRuntime:
                 raise ValueError("Child sessions are read-only; delegate another task instead")
             if self.closed or self.busy:
                 raise SessionBusy("This session is closed or already running")
-            content, attachments = FileStore(self.session.directory).prepare_message(content, files)
+            content, _, videos = self._prepare_web_message(content, files)
             # Resolve without taking the agent/registry lock under the session lock.
             identifiers = tuple(self.session.images.get(image)["id"] for image in images)
             value = UserInput(content, identifiers, client_message_id=identifier,
-                              videos=FileStore.video_ids(attachments))
+                              videos=videos)
             if receipt := self._web_receipts.reserve(identifier, fingerprint):
                 return self._web_ack(identifier, fingerprint, receipt)
             self._active_account = account
@@ -198,11 +207,11 @@ class SessionRuntime:
                 return {'accepted': True, 'queued_seq': sequence}
             if self.parent_session_id or run_id != self._accepting_run():
                 raise SessionBusy('当前轮次不再接受引导，请刷新后重试或发送新消息')
-            formatted, attachments = FileStore(self.session.directory).prepare_message(content, files)
+            formatted, attachments, videos = self._prepare_web_message(content, files)
             draft = {'content': content, 'files': attachments}
             assets = [self.session.images.get(image) for image in images]
             value = UserInput(formatted, tuple(asset['id'] for asset in assets),
-                              videos=FileStore.video_ids(attachments))
+                              videos=videos)
             sequence = self.steering.add(identifier, value, assets, run_id=run_id, fingerprint=fingerprint, draft=draft)
         self._wake_watch()
         return {'accepted': True, 'queued_seq': sequence}

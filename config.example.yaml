@@ -1,0 +1,12 @@
+# Copy to config.yaml and configure an instance; paths are relative to this file.
+storage_dir: ./storage
+providers_file: ./agent/model/providers/providers.yaml
+system_prompt_file: ./prompts/main_agent.md
+child_system_prompt_file: ./prompts/child_agent.md
+approval:
+  mode: audit
+context:
+  enabled: true
+  trigger_tokens: 110592
+  prompt_file: ./prompts/context_compaction.md
+mcp: {}

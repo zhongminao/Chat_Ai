@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, model_validator
 
 from ..core.session_registry import SessionRegistry
+from ..enterprise.sandbox import SandboxUnavailable
 from ..core.session_runtime import MessageIdConflict, SessionRuntime, SessionBusy
 from ..core.steering import GuidanceConflict
 from ..tools.questions import QuestionConflict, QuestionNotFound
@@ -147,6 +148,7 @@ app.state.accounts = registry.accounts if enterprise else None
 app.state.revoke_account = registry.revoke_account if enterprise else None
 app.state.revoke_guest = registry.revoke_guest if enterprise and enterprise.guests else None
 app.state.session_store = session_store
+app.state.file_uploads = bool(enterprise and enterprise.sandbox and enterprise.file_uploads)
 frontend_dist = Path(__file__).parent / "frontend" / "dist"
 app.mount("/assets", StaticFiles(directory=frontend_dist / "assets", check_dir=False), name="assets")
 api = APIRouter(dependencies=[Depends(guard_session)])
@@ -171,8 +173,9 @@ def runtime(session_id: str) -> SessionRuntime:
     return registry.get(session_id)
 
 
-for resource in (image_router, file_router, workspace_file_router):
+for resource in (image_router, workspace_file_router):
     api.include_router(resource(session_store), dependencies=[Depends(forbid_guest)])
+api.include_router(file_router(session_store, enterprise=bool(enterprise)))
 api.include_router(account_router)
 
 
@@ -347,6 +350,17 @@ def switch_model(session_id: str, request: SwitchModelRequest):
     return {"model": model}
 
 
+def check_message_attachments(account, message):
+    if account and (message.images or (message.files and
+                    (not app.state.file_uploads or account['role'] == 'guest'))):
+        raise HTTPException(400, 'These attachments are not available in this enterprise session')
+
+
+@app.exception_handler(SandboxUnavailable)
+async def sandbox_unavailable(request: Request, exc: SandboxUnavailable):
+    return JSONResponse(status_code=503, content={'detail': '会话沙箱暂不可用，未发送附件'})
+
+
 @api.post("/api/sessions/{session_id}/messages")
 def send(session_id: str, message: SendMessageRequest, account: Account = None):
     """Accept one normal send per UUID. An ACK may include its real started_seq.
@@ -355,8 +369,7 @@ def send(session_id: str, message: SendMessageRequest, account: Account = None):
     turn.started; retrying that UUID never executes it again. A busy rejection
     for a new UUID does not consume that UUID or steer the running turn.
     """
-    if account and (message.images or message.files):
-        raise HTTPException(400, 'Enterprise sandbox does not import attachments in this pilot')
+    check_message_attachments(account, message)
     check_guest_message(account, message.content)
     try:
         return runtime(session_id).enqueue_web(str(message.client_message_id), message.content, message.images, message.files,
@@ -376,8 +389,7 @@ def resume(session_id: str, request: ResumeTurnRequest, account: Account = None)
 
 @api.post('/api/sessions/{session_id}/guidance')
 def guide(session_id: str, message: GuidanceRequest, account: Account = None):
-    if account and (message.images or message.files):
-        raise HTTPException(400, 'Enterprise sandbox does not import attachments in this pilot')
+    check_message_attachments(account, message)
     check_guest_message(account, message.content)
     return runtime(session_id).guide_web(message.message_id, message.run_id,
                                          message.content, message.images, message.files)

@@ -11,9 +11,7 @@ from fastapi import FastAPI
 from pydantic import BaseModel, Field
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-MODEL_DIR = Path(os.environ.get(
-    "BGE_MODEL_DIR", Path.home() / "mydisk/models/bge-reranker-v2-m3",
-))
+MODEL_DIR = Path(os.environ["BGE_MODEL_DIR"])
 MAX_TOKENS = 2048
 BATCH_SIZE = 8
 

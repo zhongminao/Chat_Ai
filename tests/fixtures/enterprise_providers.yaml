@@ -1,0 +1,33 @@
+restrict_models: true
+default_provider: qwen
+fallback_providers: [gpt]
+providers:
+  qwen:
+    base_url: http://127.0.0.1:1/local/v1
+    require_loaded: true
+    api_key_default: test-local
+    default_model: Qwen4-35B-A3B
+    models:
+      Qwen4-35B-A3B: {vision: true}
+  gpt:
+    base_url: http://127.0.0.1:1/gpt-chat/v1
+    api_key_default: test-gateway
+    default_model: gpt-6.2-sol
+    models:
+      gpt-6.2-sol: {}
+      gpt-6.1-sol: {}
+  gpt-res:
+    adapter: gpt
+    base_url: http://127.0.0.1:1/gpt-res/v1
+    api_key_default: test-gateway
+    default_model: gpt-6.3-astra
+    defaults: {protocol: responses}
+    models:
+      gpt-6.3-astra: {vision: true, video: true}
+  deepseek:
+    base_url: http://127.0.0.1:1/deepseek/v1
+    api_key_default: test-gateway
+    default_model: deepseek-flash
+    models:
+      deepseek-flash: {}
+      deepseek-v4-pro: {}

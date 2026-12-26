@@ -41,6 +41,18 @@ describe('attachment menu', () => {
     expect(html).toContain('文件夹</button>');
     expect(html).not.toContain('attachment-submenu');
   });
+
+  it('only exposes the single-file option to enabled enterprise accounts', () => {
+    const html = renderToStaticMarkup(<Composer busy={false} sandbox enterpriseFiles ready connected readOnly={false}
+      pending={null} accessMode="audit" accessDisabled={false} approvals={null}
+      onAccessChange={() => {}} model={null} models={[]}
+      modelsRefreshing={false} modelsError={null} onRefreshModels={async () => {}} sessionId="test" images={[]}
+      onUploaded={() => {}} onSend={async () => true}
+      onGuide={() => true} guidance={[]} onWithdraw={() => {}} onExpedite={() => {}} onStop={async () => true} onModelChange={async () => true} />);
+    expect(html).toContain('附件</button>');
+    expect(html).not.toContain('图片</button>');
+    expect(html).not.toContain('文件夹</button>');
+  });
 });
 
 describe('single composer action', () => {

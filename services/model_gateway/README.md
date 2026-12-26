@@ -1,22 +1,24 @@
 # Optional cloud model gateway
 
 This loopback-only gateway forwards requests to fixed cloud APIs. It does not run,
-start, or proxy local models. It can run alongside the old API gateway on `18100` until clients have switched.
+start, or proxy local models.
 
 From the repository root, make `GPT_API_KEY` and/or `DEEPSEEK_API_KEY` available in
-your shell environment, then run in the foreground:
+your service environment, copy the example to a Git-ignored instance config, and replace the placeholder upstream URLs. Then run in the foreground:
 
 ```sh
 python -m pip install -r services/model_gateway/requirements.txt
-python services/model_gateway/gateway.py --config services/model_gateway/config.example.yaml
+cp -n services/model_gateway/config.example.yaml services/model_gateway/config.yaml
+# Edit config.yaml to set authorized upstream URLs before starting.
+python services/model_gateway/gateway.py --config services/model_gateway/config.yaml
 ```
 
 The example listens at `127.0.0.1:18101`. Use these API base paths:
 
 | Provider | Base path | Upstream key environment variable | Generation API |
 |---|---|---|---|
-| Passion8 chat | `/gpt-chat/v1` | `GPT_API_KEY` | `/chat/completions` |
-| Passion8 dedicated Responses | `/gpt-res/v1` | `GPT63_API_KEY` | `/responses` |
+| GPT Chat | `/gpt-chat/v1` | `GPT_API_KEY` | `/chat/completions` |
+| GPT dedicated Responses | `/gpt-res/v1` | `GPT63_API_KEY` | `/responses` |
 | DeepSeek | `/deepseek/v1` | `DEEPSEEK_API_KEY` | `/chat/completions` |
 
 Each split GPT route uses its own key for both discovery and generation, with no fallback.
@@ -63,15 +65,9 @@ Tests use fake credentials and mock or ephemeral loopback upstreams:
 python -m unittest discover -s services/model_gateway -v
 ```
 
-## Host deployment
+## Deployment boundary
 
-The host runs this gateway as the independent user service
-`chat-ai-model-gateway.service`, with its own virtual environment and configuration
-under `~/.local/share/chat-ai-model-gateway/`. The deployed port is `18100`;
-`18101` in the repository example is for standalone testing. The deployed service
-loads its credentials from `~/.config/chat_ai/chat.env`. Ordinary chat_ai deployments
-do not restart this service. The local-model gateway and the existing KVM tunnel
-are managed separately.
+Run the gateway separately from the Web process. Its actual upstream URLs, client routing, service unit, and credential files are instance settings, not repository content. Do not expose this unauthenticated loopback service through a public listener.
 
 ## Model stream timing
 

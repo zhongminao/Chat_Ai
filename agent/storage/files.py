@@ -63,7 +63,7 @@ class FileStore:
         if self.root.is_symlink() or self.root.resolve() != self.root.parent.resolve() / "attachments":
             raise ValueError("无效的附件目录")
 
-    def add(self, source: BinaryIO, filename: str) -> dict:
+    def add(self, source: BinaryIO, filename: str, *, max_bytes: int | None = None) -> dict:
         name = safe_filename(filename)
         extension = name.rsplit(".", 1)[-1].lower() if "." in name else ""
         if not _EXTENSION.fullmatch(extension):
@@ -79,6 +79,8 @@ class FileStore:
             with path.open("xb") as output:
                 while chunk := source.read(_CHUNK_BYTES):
                     size += len(chunk)
+                    if max_bytes is not None and size > max_bytes:
+                        raise FileTooLarge("文件超过 4 MiB 或会话附件容量已满")
                     output.write(chunk)
             if not size:
                 raise ValueError("文件不能为空")
@@ -254,6 +256,12 @@ class FileStore:
                     or (size is not None and info.st_size != size)):
                 raise FileNotFoundError("附件不存在或已发生变化")
             yield file, info
+
+    @contextmanager
+    def open_attachment(self, record: dict):
+        with self._open_directory() as directory:
+            with self._open_regular(directory, f"{record['id']}.{record['extension']}", record['size']) as (file, _):
+                yield file
 
     @contextmanager
     def open_video(self, identifier: str) -> Iterator[tuple[BinaryIO, os.stat_result]]:

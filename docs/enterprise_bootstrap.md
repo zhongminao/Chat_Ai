@@ -27,7 +27,7 @@ enterprise:
 
 **必须有可信同源 OIDC 入口，且后端不可由终端用户直接访问**（同 Pod/专用网络、只允许代理入站）。由入口完成 OIDC 登录、验证 issuer/audience/会话有效期，删除浏览器传入的 `X-Chat-AI-Proxy-Secret`、`X-Chat-AI-OIDC-Subject`（包括重复头），仅在已验证的 OIDC 身份下覆盖这些内部头：前者为私有共享密钥，后者必须来自固定 issuer 的已验证 `sub`，不能用要求前端传入的身份信息、邮箱、`preferred_username` 或不确定语义的认证头替代。保持浏览器的 `Origin`，不要由代理无条件重写。代理要同源提供 `/oauth2/start` 和 `/oauth2/sign_out`，限制跳转目的地，不缓存账户或会话 API，支持 SSE 不缓冲。仓库提供可选的 [OIDC 入口](../deploy/enterprise/oidc/README.md)，用离线模拟 IdP 验证重定向、Cookie、签名与真实账户路由；尚未连接真实组织 IdP。
 
-已登录且启用的成员和管理员均可使用企业实例配置的模型。未配置 `enterprise.sandbox` 时不开放执行工具；配置后保留 [K3s/gVisor 执行](../deploy/enterprise/runner/README.md)，只在实际调用沙箱工具时准备环境。工具失败不会转到宿主机执行。模型走 Web 侧独立配置的 provider，不把凭据注入沙箱。外层 cpolar 鉴权不能替代应用的账号和会话隔离。默认需要登录；企业 VM 发布配置可为每个浏览器启用独立限时游客身份，且游客仅能在自己的 gVisor 中使用文件和 Bash 工具，详见[企业 VM 私有模型与数据边界](../deploy/enterprise/private/README.md)。未配置 `enterprise` 的原单用户模式保持原行为。企业实例要在界面显示配置的模型，可设置 `enterprise.model_discovery: true`，让 Web 在启动时从管理员配置的供应商加载模型列表；默认不探测；登录和普通目录读取不会触发新探测，已启用时可在模型菜单手动刷新（全站节流）。只在已配置可信模型网关时启用。
+已登录且启用的成员和管理员均可使用企业实例配置的模型。未配置 `enterprise.sandbox` 时不开放执行工具；配置后保留 [K3s/gVisor 执行](../deploy/enterprise/runner/README.md)，只在实际调用沙箱工具时准备环境。工具失败不会转到宿主机执行。模型走 Web 侧独立配置的 provider，不把凭据注入沙箱。外层访问控制不能替代应用的账号和会话隔离。默认需要登录；`enterprise.guests: true` 可为每个浏览器启用独立限时游客身份，且游客仅能在自己的 gVisor 中使用文件和 Bash 工具，详见[企业组件与配置边界](../deploy/enterprise/README.md)。未配置 `enterprise` 的原单用户模式保持原行为。企业实例要在界面显示配置的模型，可设置 `enterprise.model_discovery: true`，让 Web 在启动时从管理员配置的供应商加载模型列表；默认不探测；登录和普通目录读取不会触发新探测，已启用时可在模型菜单手动刷新（全站节流）。只在已配置可信模型网关时启用。实例可为登录成员另行启用文件发送，也可为游客和登录账号启用受限 MCP；网页搜索重排使用企业专用端点，不提供 Skill 检索。
 
 ## 第一批实现：身份与资源授权
 
@@ -49,4 +49,4 @@ enterprise:
 
 K3s 首次只做独立单副本部署，单独的持久卷和 HTTPS 入口。用测试模型验 SSE、取消、附件、备份恢复和 Pod 重启后的状态。云模型网关是进程独立的服务，不能将不认证调用方的回环端口直接开放给集群或外网。现有 KVM、正式会话和服务不变，切流另行确认。
 
-试验 VM 的离线 gVisor 重跑步骤见 [deploy/enterprise](../deploy/enterprise/README.md)。
+Runner 的通用部署和验收说明见 [deploy/enterprise](../deploy/enterprise/README.md)。

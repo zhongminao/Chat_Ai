@@ -1,0 +1,8 @@
+# Replace the endpoint and model ID; set CHAT_AI_MODEL_API_KEY if needed.
+default_provider: qwen
+providers:
+  qwen:
+    display_name: OpenAI-compatible model
+    base_url: https://models.example.invalid/v1
+    api_key_env: CHAT_AI_MODEL_API_KEY
+    default_model: example-model

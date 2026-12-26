@@ -1,5 +1,5 @@
 export type AccountRole = 'admin' | 'member';
-export type EnterpriseIdentity = { mode: 'enterprise'; id: string; name: string; role: AccountRole | 'guest'; tools_enabled?: boolean };
+export type EnterpriseIdentity = { mode: 'enterprise'; id: string; name: string; role: AccountRole | 'guest'; tools_enabled?: boolean; files_enabled?: boolean };
 export type AccountIdentity = { mode: 'local' } | EnterpriseIdentity;
 export type Account = Pick<EnterpriseIdentity, 'id' | 'name'> & { role: AccountRole; active: boolean };
 export type AccountInvite = { subject: string; name: string; role: AccountRole };
@@ -81,7 +81,7 @@ export interface ApprovalRequest {
 }
 export interface ApprovalSnapshot { mode: AccessMode; instanceId: string; revision: number; pending: ApprovalRequest[] }
 
-export interface FileAsset { id: string; name: string; filename: string; path: string; size: number; kind?: 'file' | 'folder' }
+export interface FileAsset { id: string; name: string; filename: string; path?: string; size: number; kind?: 'file' | 'folder' }
 
 export interface ImageAsset {
   id: string;

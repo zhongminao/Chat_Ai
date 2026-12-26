@@ -2,12 +2,14 @@
 import asyncio
 from contextlib import ExitStack
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
-from starlette.datastructures import MutableHeaders
+from starlette.datastructures import MutableHeaders, UploadFile as FormUpload
 from starlette.types import Message, Receive, Scope, Send
 
 from ..storage.files import FileStore, FileTooLarge
+from ..enterprise import attachments
+from .enterprise import Account
 
 _VIDEO_HEADERS = {
     "Cache-Control": "private, no-store",
@@ -49,8 +51,40 @@ class _VideoPlaybackResponse(Response):
             await response({**scope, "extensions": extensions}, receive, send_with_headers)
 
 
-def file_router(sessions) -> APIRouter:
+def check_upload(request: Request, account: Account):
+    if not account:
+        return
+    if not request.app.state.file_uploads or account['role'] == 'guest':
+        raise HTTPException(403, 'Enterprise file uploads are not available')
+    lengths = request.headers.getlist('content-length')
+    if (len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdecimal()
+            or 'transfer-encoding' in request.headers):
+        raise HTTPException(411, 'Content-Length required')
+    if len(lengths[0]) > 7 or int(lengths[0]) > attachments.MAX_REQUEST_BYTES:
+        raise HTTPException(413, 'File exceeds 4 MiB')
+
+
+# No body fields on the enterprise route: authorize and bound the request before parsing multipart.
+def file_router(sessions, enterprise=False) -> APIRouter:
     router = APIRouter(prefix="/api/sessions/{session_id}/files")
+
+    if enterprise:
+        @router.post('', dependencies=[Depends(check_upload)])
+        async def upload_enterprise(session_id: str, request: Request):
+            async with request.form(max_files=1, max_fields=0) as form:
+                file = form.get('file')
+                if not isinstance(file, FormUpload):
+                    raise HTTPException(400, 'Expected one file')
+                try:
+                    record = await asyncio.to_thread(attachments.upload, FileStore(sessions.path(session_id)),
+                                                     file.file, file.filename or 'file')
+                except FileTooLarge as exc:
+                    raise HTTPException(413, str(exc)) from exc
+                record.pop('path', None)
+                return {'file': record}
+
+        # No enterprise video playback or folder upload endpoints.
+        return router
 
     @router.head("/{file_id}/video", include_in_schema=False)
     @router.get("/{file_id}/video", response_class=FileResponse,

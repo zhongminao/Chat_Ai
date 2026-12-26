@@ -1,56 +1,51 @@
-# 企业版：离线 gVisor 试验
+# 可选企业 Web 组件
 
-本目录是**独立试验 VM**里的验证材料，不是 Chat AI 企业版部署。不要在宿主机、旧 `chat-ai-vm` 或共享集群运行；不需要外网、凭据、公网监听或加网卡。若要验证可选 Agent 执行，见 [runner](runner/README.md)。
+这是同一应用的可选部署集成，不是独立版本，也不是某台 VM 的安装目录。
 
-## 前置条件
+- [OIDC 入口](oidc/README.md)：在可信同源入口验证身份，再进入应用的账户与会话授权。
+- [gVisor Runner](runner/README.md)：可选执行器；使用专用集群、受限 broker 和逐会话工作区。未启用时不开放沙箱文件与 Bash 工具，执行失败不回退宿主。
+- [本地兼容性、账户与访问边界](../../docs/enterprise_bootstrap.md)：配置、测试与验收范围。
 
-- VM `chat-ai-enterprise-vm` 中的 K3s API 只在回环监听，节点处于 Ready；命令在该 VM 串口内运行。
-- 已从离线介质配置 containerd `runsc` handler，并导入固定 digest 的 BusyBox 镜像及 K3s pause 镜像。清单使用 `imagePullPolicy: Never`，缺镜像时直接失败。
-- 当次验证使用 Ubuntu 24.04.5、K3s `v1.37.4+k3s1`、containerd `2.3.8-k3s1`、gVisor `release-20261224.0`。仅依赖这些组件和清单，不需要安装包加入仓库。宿主机这次的离线制品及来源校验保存在 `/home/zhong/mydisk/services/kvm-enterprise/artifacts/bundle/`，串口记录在同级 `audit/`。不要把 `access/` 或 VM 磁盘复制进仓库。
+配置从独立的 `CHAT_AI_CONFIG` 加载；`providers_file` 指向企业实例专用模型目录。模型目录可使用 `restrict_models: true` 限定允许的模型，`fallback_providers` 指定有序回退。地址与模型凭据由部署方维护；凭据不进入工作 Pod。不要复用日用实例的存储、工作区或工具配置。企业模式不继承日用 MCP 或恢复旧会话动态 MCP。启用沙箱后，游客、成员和管理员都可使用部署方显式允许的企业专用 MCP。
 
-## 重跑
+`enterprise.guests` 默认关闭。启用后使用独立限时游客身份；游客的文件操作和 Bash 限定在配置的 gVisor 沙箱内，不开放宿主文件访问。过期、退出或身份切换时停止旧游客回合并回收沙箱，不自动删除会话记录，也不适用成员或管理员。
 
-用离线介质把 `gvisor-smoke.yaml` 复制到试验 VM；从清单所在目录以普通登录用户运行以下命令（需要在该 VM 内有 `sudo`）。清单创建专用 namespace `gvisor-pilot-smoke` 和集群级 RuntimeClass `gvisor-pilot`；遇到同名资源先停，不复用或删除其他试验。
+## 按实例开启文件和 MCP
 
-```bash
-set -eu
-k() { sudo k3s kubectl "$@"; }
-ns=gvisor-pilot-smoke
-rc=gvisor-pilot
-k get --raw=/readyz; printf '\n'
-k wait --for=condition=Ready node/chat-ai-enterprise-vm --timeout=30s
-existing=$(k get namespace "$ns" --ignore-not-found -o name)
-test -z "$existing"
-existing=$(k get runtimeclass "$rc" --ignore-not-found -o name)
-test -z "$existing"
-trap 'k delete namespace "$ns" --ignore-not-found --timeout=50s; k delete runtimeclass "$rc" --ignore-not-found' EXIT
-k create -f gvisor-smoke.yaml
-k -n "$ns" wait --for=condition=Ready pod/runsc-smoke --timeout=65s
-cid=$(k -n "$ns" get pod/runsc-smoke -o 'jsonpath={.status.containerStatuses[0].containerID}')
-containers=$(sudo k3s ctr -n k8s.io containers ls)
-printf '%s\n' "$containers" | awk -v cid="${cid#containerd://}" \
-  '$1 == cid && $NF == "io.containerd.runsc.v1" { print; ok=1 } END { exit !ok }'
-k -n "$ns" wait --for=jsonpath='{.status.phase}'=Succeeded pod/runsc-smoke --timeout=150s
-logs=$(k -n "$ns" logs runsc-smoke)
-printf '%s\n' "$logs"
-printf '%s\n' "$logs" | grep -F 'SMOKE STARTED: uid=65532; no service-account token'
-printf '%s\n' "$logs" | grep -E '^Linux [^ ]*-gvisor '
+```yaml
+enterprise:
+  # 在原先的身份和 sandbox 配置中添加：
+  file_uploads: true
+  mcp:
+    documentation:
+      url: https://tools.example.invalid/mcp
+      tools: [lookup]
 ```
 
-遇到 Pending 或无法启动，从试验 VM 查 Pod 事件（`k3s kubectl -n gvisor-pilot-smoke describe pod runsc-smoke`，可在脚本限时等待期间从另一个 VM 终端查看），并核对离线镜像、handler 和节点状态，不改宿主机代理或 VM 网络。脚本退出会删除本次试验资源，保留 K3s 服务。
+两项默认关闭，均需已配置沙箱。文件仅供登录的成员和管理员发送，单个 4 MiB、每会话最多 20 个且合计不超过 20 MiB。不开放文件夹、内联图片/视频、宿主目录或文件共享；普通文件字节只复制到发送者当前 Pod 的 `/workspace/.uploads/`，正常消息与引导都可引用。Pod 到期/回收后该副本不保留；原附件和会话仍按实例保留策略处理。在入口设置请求体和速率限制，监控实例总存储。
 
-## 额外探针
+MCP URL 和工具白名单由管理员配置，不能由模型或用户追加 URL。客户端只注册列出的工具，不把 MCP 接入工作 Pod 网络。部署方必须使用隔离的服务与身份、核对它的下游权限及数据处理；不接入能读宿主文件、访问日用数据库、执行命令或任意出网的通用 MCP。真实端点不写进仓库。
 
-同样只在私有 VM 内运行。把本目录按原结构复制到 VM，**串行**重跑（各探针使用同一个 RuntimeClass，结束时会删除本次资源）：
+## 网页搜索重排（不含 Skill 检索）
 
-```bash
-sudo bash extended-smoke/test.sh
-sudo bash policy-smoke/test.sh
+复用日用版的网页证据处理与 BGE 重排代码，但企业只能使用自己的 MCP 和重排地址。部署方审核服务后，可在 `enterprise` 中配置：
+
+```yaml
+enterprise:
+  # 保留原有身份和 sandbox 配置。
+  mcp:
+    web:
+      url: https://web-mcp.example.invalid/mcp
+      tools: [search, fetch_search_pages]
+  web_rerank_url: http://127.0.0.1:8779/rerank
 ```
 
-- `extended-smoke`：非 root 容器只写 `/workspace`，另一次 `kubectl exec` 读回同一标记，根文件系统不可写。用 VM 本地 Python 分配 PTY，`kubectl exec -it` 里的 `test -t 0` 和 `test -t 1` 均成功。原始记录 `audit/extended-smoke.txt`。核对的 workspace 是 `emptyDir`，同一个 Pod 内可共享，Pod 删除后不保留；不验证 Agent 的 Ctrl+C、窗口尺寸变化或跨回合进程续接。
-- `policy-smoke`：同一 gVisor 测试 Pod IP，策略前探针可达，默认拒绝出站后连续两次失败（容器本地 HTTP 仍正常），移除策略后原探针恢复。原始记录 `audit/policy-smoke.txt`。这验证本试验节点的 **Pod 间**出站策略；不等于验证所有目的地、节点控制平面、跨节点或多租户隔离。HTTP fixture 不建 Service，不在 VM 外监听。
+别名固定为 `web`，仅白名单里的 `search` 走此流程。SearXNG 需要同服务的 `fetch_search_pages` 提供正文；自带正文的 DeepSeek 可仅列 `search`，保留上游顺序并用 BGE 选取证据片段。未配置重排地址时不启用企业网页后处理；重排服务发生超时或结果无效时仍返回有效网页证据，不应用 BGE 排序。
 
-## 验证边界
+重排地址只能由部署配置指定，可用企业实例回环 HTTP 或由部署方审核的 HTTPS。需确保 Web 进程（不是工作 Pod）可达该服务。企业网页 MCP 仅应搜索、抓取公开网页；抓取端须阻止私网、回环、主机元数据与重定向绕过。重排端会收到搜索词和网页正文，须独立审核其访问与数据保留策略，不连接日用实例。
 
-实际记录 `audit/runtime-smoke.txt` 显示 sandbox 与 payload 都使用 `io.containerd.runsc.v1`；`audit/runtime-verify-final.txt` 显示 Pod 成功退出、UID `65532`、无 service-account token、内核 `4.19.0-gvisor`，并确认 VM 无 IPv4/IPv6 默认路由。无默认路由**不代表**已经验证 Kubernetes NetworkPolicy，需见上面的策略对照。三项探针均未验证执行器与 Agent 集成、跨账户访问或持久卷恢复。见 [企业版访问边界](../../docs/enterprise_bootstrap.md)。
+## 发布制品边界
+
+企业模式不提供 `search_skills`，不使用 `skill_search` 的嵌入或重排配置，部署时也不要通过企业 MCP 转接日用 Skill 检索。使用 `bash deploy/enterprise/archive.sh <源码工作树> <候选提交或树>` 生成企业源码 tar 流；它不含 Skill 检索模块、本机 Skill 原文或 `skill_index.sqlite3`，但保留网页检索流程和 [BGE 重排服务源码](../../services/bge_reranker/README.md)；不打包权重、GPU 依赖或嵌入服务，也不自动安装或启动重排服务。日用实例使用完整源码和自己的本机索引。
+
+真实环境的发布脚本、访问拓扑、模型配置、私有制品和现场审计记录留在本机运维目录，不进入 Git。

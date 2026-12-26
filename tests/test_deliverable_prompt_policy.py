@@ -1,17 +1,13 @@
 """Both agent roles receive the same workspace-deliverable linking policy."""
 import unittest
-from pathlib import Path
 
 from agent.agentsessionstate.config import load
 from agent.core.agent_factory import build_state
 
 
-ROOT = Path(__file__).resolve().parents[1]
-
-
 class DeliverablePromptPolicyTests(unittest.TestCase):
     def test_both_roles_require_existing_current_workspace_files_for_links(self):
-        config = load(ROOT / 'config.yaml')
+        config = load()
         for metadata in ({}, {'parent_session_id': 'parent'}):
             with self.subTest(role='child' if metadata else 'main'):
                 workspace = config.storage_dir / 'sessions' / 'example' / 'workspace'

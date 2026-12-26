@@ -141,7 +141,7 @@ class SessionRouteRestoreTests(unittest.TestCase):
     def test_old_and_explicit_routes_match_runtime_and_web_after_reopen(self):
         from agent.agentsessionstate.commands import SwitchModel
 
-        source = Path(__file__).resolve().parents[1] / 'agent/model/providers/providers.yaml'
+        source = Path(__file__).resolve().parent / 'fixtures/providers.yaml'
         model = {'provider': 'gpt', 'name': 'gpt-6.3-astra', 'thinking': 'disabled', 'reasoning_effort': 'high'}
         with tempfile.TemporaryDirectory() as path:
             config = replace(load(), providers_file=source, storage_dir=Path(path), mcp={})

@@ -38,3 +38,9 @@ htmlcov/
 # Host-specific desktop automation test.
 /tests/test_desktop_locator.py
 /skills
+
+# Instance settings. Commit examples, never populated copies.
+/config.yaml
+/agent/model/providers/providers.yaml
+/services/model_gateway/config.yaml
+/deploy/enterprise/private/
