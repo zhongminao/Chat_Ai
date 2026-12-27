@@ -167,7 +167,7 @@ describe('execution feedback', () => {
           busy={busy} loading={false} assistantId={null} sessionId="test" images={[]}
           waitingCallIds={waitingCallIds} />);
         expect(html.includes('run-indicator')).toBe(busy);
-        if (busy) expect(html).toContain(waitingCallIds.length ? '等待审批…' : '正在处理…');
+        if (busy) expect(html).toContain(waitingCallIds.length ? '等待审批…' : '正在执行…');
       }
     }
   });
@@ -187,7 +187,7 @@ it.each([false, true])('groups tools around a historical reasoning event (report
   expect(html).not.toContain('historical reasoning');
   expect(html.match(/class="execution-steps"/g)).toHaveLength(1);
   expect(html.match(/class="tool-card"/g)).toHaveLength(2);
-  if (!inReport) expect(html).toContain('正在处理…');
+  if (!inReport) expect(html).toContain('正在执行…');
 });
 
 
@@ -200,16 +200,53 @@ it('links replies and reports to the workspace of the displayed session', () => 
   expect(html).toContain('href="/api/sessions/child/workspace/snake.html"');
 });
 
-it('shows an optimistic bubble without a status label and a retry icon only on failure', () => {
-  const html = renderToStaticMarkup(<MessageList items={[]} busy={false} loading assistantId={null} sessionId="test" images={[]}
-    outbox={[
-      { id: 'a', content: '网络慢', images: [], files: [], retry: false },
-      { id: 'b', content: '网络断开', images: [], files: [], retry: true },
-    ]} />);
-  expect(html).toContain('网络慢');
-  expect(html).toContain('网络断开');
-  expect(html.match(/aria-label="重试发送"/g)).toHaveLength(1);
-  expect(html).not.toMatch(/正在执行|发送中|未确认|加载会话/);
+describe('weak-network send feedback', () => {
+  const pending = { id: 'a', content: '网络慢', images: [], files: [], retry: false };
+  function render(props: Partial<Parameters<typeof MessageList>[0]> = {}) {
+    return renderToStaticMarkup(<MessageList items={[]} busy={false} loading={false} assistantId={null}
+      sessionId="test" images={[]} {...props} />);
+  }
+
+  it.each([undefined, 4])('shows neutral progress after the local bubble with or without a POST ACK (%s)', acceptedSeq => {
+    const html = render({ outbox: [{ ...pending, acceptedSeq }], loading: true });
+    expect(html).toContain('正在执行…');
+    expect(html.indexOf('run-indicator')).toBeGreaterThan(html.indexOf('网络慢'));
+    expect(html).not.toMatch(/正在思考|发送成功|已入队|重试发送|加载会话/);
+  });
+
+  it('shows the same feedback while creating a session for its first send', () => {
+    expect(render({ sessionId: null, draftSending: true })).toContain('正在执行…');
+    expect(render({ sessionId: null })).not.toContain('run-indicator');
+  });
+
+  it('stops showing progress on rejection, interruption, and retryable failures', () => {
+    for (const fields of [{ retry: true }, { rejected: true }, { interrupted: true, retry: true }]) {
+      const html = render({ outbox: [{ ...pending, ...fields }] });
+      expect(html).toContain('网络慢');
+      expect(html).not.toContain('run-indicator');
+      expect(html.includes('aria-label="重试发送"')).toBe(Boolean(fields.retry));
+    }
+  });
+
+  it('does not add progress to idle/history or queued guidance', () => {
+    const queued: TextItem = { id: 'guide', kind: 'text', role: 'user', content: 'queue', guidance: 'queued' };
+    expect(render({ items: [queued] })).not.toContain('run-indicator');
+    const html = render({ loading: true });
+    expect(html).toContain('加载会话');
+    expect(html).not.toContain('run-indicator');
+  });
+
+  it('prefers the server action or model state to local sends and suppresses progress while stopping', () => {
+    const props = { busy: true, modelStatus: '正在思考…', outbox: [pending] };
+    const thinking = render(props);
+    expect(thinking.match(/run-indicator/g)).toHaveLength(1);
+    expect(thinking).toContain('正在思考…');
+    expect(thinking).not.toContain('正在执行…');
+    const approval = render({ ...props, waitingCallIds: ['one'] });
+    expect(approval).toContain('等待审批…');
+    expect(approval).not.toContain('正在思考…');
+    expect(render({ ...props, stopping: true })).not.toContain('run-indicator');
+  });
 });
 
 it('renders existing and live video attachments by their session IDs without exposing their paths', () => {

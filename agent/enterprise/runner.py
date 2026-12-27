@@ -12,6 +12,7 @@ from ..core.cancellation import CancellationToken, ExecutionContext
 from ..tools.executor import execute
 from ..tools.processes import ProcessSessions
 from ..tools.result import normalize_result
+from .artifacts import ArtifactTooLarge, read_artifact
 
 WORKSPACE = Path('/workspace')
 ADDRESS = '/tmp/chat-ai-runner.sock'
@@ -114,6 +115,18 @@ def client(ready):
         sys.stdout.buffer.write(response)
 
 
+def export_artifact(path):
+    try:
+        data = read_artifact(WORKSPACE, path)
+    except ArtifactTooLarge:
+        sys.stdout.buffer.write(b'\x02')
+    except (OSError, ValueError):
+        sys.stdout.buffer.write(b'\x01')
+    else:
+        sys.stdout.buffer.write(b'\x00')
+        sys.stdout.buffer.write(data)
+
+
 if __name__ == '__main__':
     mode = sys.argv[1]
     if mode == 'serve':
@@ -125,5 +138,7 @@ if __name__ == '__main__':
             runner.serve_forever()
     elif mode in {'ready', 'rpc'}:
         client(mode == 'ready')
+    elif mode == 'export-artifact':
+        export_artifact(sys.argv[2])
     else:
         raise SystemExit('unknown runner mode')

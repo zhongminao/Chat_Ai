@@ -29,10 +29,10 @@ interface SessionView {
   guidanceActions: Map<string, { action: GuidanceAction; confirmed: boolean }>;
 }
 
-export function useConversation(id: string | null, sessions: SessionSummary[], onSessionsChanged: () => void) {
+export function useConversation(id: string | null, sessions: SessionSummary[], onSessionsChanged: () => void, persistOutbox = true) {
   const [, render] = useReducer((version: number) => version + 1, 0);
   const views = useRef(new Map<string, SessionView>());
-  const outbox = useRef(new MessageOutbox()).current;
+  const outbox = useRef(new MessageOutbox(persistOutbox)).current;
   const stream = useRef(new SessionStream());
   const changed = useRef(onSessionsChanged);
   changed.current = onSessionsChanged;

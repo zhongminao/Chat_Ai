@@ -5,7 +5,7 @@ import { Icon } from '../../ui/Icon';
 import { MessageContent } from './MessageContent';
 import type { DisclosureState } from './toolPresentation';
 
-export function ReportCard({ item, children, sessionId, disclosures }: { item: ReportItem; children: ReactNode; sessionId: string | null; disclosures: DisclosureState }) {
+export function ReportCard({ item, children, sessionId, files, disclosures }: { item: ReportItem; children: ReactNode; sessionId: string | null; files?: 'local' | 'pod' | 'none'; disclosures: DisclosureState }) {
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState(false);
   const duration = item.durationSeconds === null ? '用时未知'
@@ -18,7 +18,7 @@ export function ReportCard({ item, children, sessionId, disclosures }: { item: R
       <div className="execution-process">{children}</div>
     </details>
     <article className="message assistant" aria-label="最终报告">
-      <MessageContent content={item.content} role="assistant" sessionId={sessionId} />
+      <MessageContent content={item.content} role="assistant" sessionId={sessionId} files={files} />
       <button className="report-copy" onClick={async () => {
         try { await navigator.clipboard.writeText(item.content); setCopied(true); setCopyError(false); }
         catch { setCopyError(true); }

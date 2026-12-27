@@ -7,16 +7,18 @@ import { isMathBlockClosed, remarkBlockMath } from './mathBlocks';
 import './content.css';
 
 const SourceContext = createContext('');
-const SessionContext = createContext<string | null>(null);
+const SessionContext = createContext<{ id: string | null; files: 'local' | 'pod' | 'none' }>({ id: null, files: 'local' });
 const plugins = [remarkGfm, remarkBlockMath];
 
-function workspaceHref(href: string | undefined, sessionId: string | null) {
-  if (!href?.startsWith('./')) return href;
-  if (!sessionId) return undefined;
+function workspaceHref(href: string | undefined, { id, files }: { id: string | null; files: 'local' | 'pod' | 'none' }) {
+  if (!href?.startsWith('./') && !(files !== 'local' && href?.startsWith('/workspace/'))) return href;
+  if (!id || files === 'none') return undefined;
   try {
-    const segments = href.slice(2).split('/').map(decodeURIComponent);
+    const segments = href.slice(href.startsWith('./') ? 2 : '/workspace/'.length).split('/').map(decodeURIComponent);
     if (segments.some(part => !part || part === '.' || part === '..' || /[/\\\x00-\x1f\x7f]/.test(part))) return undefined;
-    return `/api/sessions/${encodeURIComponent(sessionId)}/workspace/${segments.map(encodeURIComponent).join('/')}`;
+    const session = `/api/sessions/${encodeURIComponent(id)}`;
+    return files === 'pod' ? `${session}/files/artifact?path=${encodeURIComponent(segments.join('/'))}`
+      : `${session}/workspace/${segments.map(encodeURIComponent).join('/')}`;
   } catch {
     return undefined;
   }
@@ -56,8 +58,10 @@ const components: Components = {
   },
 };
 
-export function MarkdownContent({ content, sessionId = null }: { content: string; sessionId?: string | null }) {
-  return <SessionContext.Provider value={sessionId}><SourceContext.Provider value={content}><div className="markdown-content">
+export function MarkdownContent({ content, sessionId = null, files = 'local' }: {
+  content: string; sessionId?: string | null; files?: 'local' | 'pod' | 'none';
+}) {
+  return <SessionContext.Provider value={{ id: sessionId, files }}><SourceContext.Provider value={content}><div className="markdown-content">
     <Markdown skipHtml remarkPlugins={plugins} components={components}>{content}</Markdown>
   </div></SourceContext.Provider></SessionContext.Provider>;
 }

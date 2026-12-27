@@ -68,6 +68,11 @@ export function removeNewConversationFiles(ids: string[]): void {
   for (const id of ids) files.delete(id);
 }
 
+export function clearNewConversationAttachments() {
+  removeNewConversationImages([...images.keys()]);
+  files.clear();
+}
+
 function uploadOnce(entry: UploadCache, sessionId: string, upload: () => Promise<string>): Promise<string> {
   let pending = entry.uploads.get(sessionId);
   if (!pending) {

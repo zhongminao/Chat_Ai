@@ -11,13 +11,17 @@ import { MessageVideos } from './MessageVideos';
 import { videoPresentation } from './videoPresentation';
 import type { OutboxEntry } from './messageOutbox';
 import type { DisclosureState } from './toolPresentation';
+import { useRunStatus } from './useRunStatus';
 
 const NEAR_BOTTOM_PX = 72;
 
-export function MessageList({ footer, items, busy, loading, modelStatus = null, assistantId, sessionId, images, waitingCallIds = [], hasMore = false, loadingMore = false, historyError = null, onLoadMore, revision = 0, canAnswer = true, outbox = [], onRetry }: {
+export function MessageList({ footer, items, busy, loading, modelStatus = null, assistantId, sessionId, files, images,
+  waitingCallIds = [], hasMore = false, loadingMore = false, historyError = null, onLoadMore, revision = 0,
+  canAnswer = true, outbox = [], onRetry, draftSending = false, stopping = false, modelRecovering = false }: {
   footer?: ReactNode; canAnswer?: boolean; outbox?: OutboxEntry[]; onRetry?: (id: string) => void;
+  draftSending?: boolean; stopping?: boolean; modelRecovering?: boolean;
   items: Item[]; busy: boolean; loading: boolean; modelStatus?: string | null; assistantId: string | null;
-  sessionId: string | null; images: ImageAsset[];
+  sessionId: string | null; files?: 'local' | 'pod' | 'none'; images: ImageAsset[];
   waitingCallIds?: string[]; hasMore?: boolean; loadingMore?: boolean; historyError?: string | null;
   onLoadMore?: () => void; revision?: number;
 }) {
@@ -63,9 +67,15 @@ export function MessageList({ footer, items, busy, loading, modelStatus = null, 
   const progressIndex = pendingGuidance < 0 ? items.length : pendingGuidance;
   const questioning = items.some(item => item.kind === 'question' && item.status === 'pending');
   const runningTool = items.some(item => item.kind === 'tool' && item.status === 'running');
-  const progressLabel = modelStatus ?? (waitingCallIds.length ? '等待审批…' : runningTool ? '正在执行工具…' : '正在处理…');
-  const progress = busy && (modelStatus || (!compacting && !questioning))
-    ? <div className="run-indicator" role="status"><span className="loading-dot" />{progressLabel}</div> : null;
+  const optimistic = !busy && (draftSending || outbox.some(message => !message.retry && !message.rejected && !message.interrupted));
+  const waitingApproval = busy && waitingCallIds.length > 0;
+  const progressLabel = stopping ? null : waitingApproval ? '等待审批…'
+    : optimistic ? '正在执行…'
+    : busy && !compacting && !questioning ? modelStatus ?? (runningTool ? '正在执行工具…' : '正在执行…') : null;
+  const immediate = waitingApproval || (busy && modelRecovering);
+  const smoothed = useRunStatus(immediate ? null : progressLabel, optimistic);
+  const label = immediate ? progressLabel : smoothed;
+  const progress = label && <div className="run-indicator" role="status"><span className="loading-dot" />{label}</div>;
   useEffect(() => {
     const content = contentBox.current;
     if (!content) return;
@@ -121,7 +131,7 @@ export function MessageList({ footer, items, busy, loading, modelStatus = null, 
         aria-label={item.role === 'user' ? '你的消息' : '助手回复'}>
         {sessionId && item.images?.length ? <MessageImages ids={item.images} assets={images} sessionId={sessionId} /> : null}
         {sessionId && videos.length > 0 && <MessageVideos videos={videos} sessionId={sessionId} />}
-        {content && <MessageContent content={content} role={item.role} sessionId={sessionId} onExpand={pauseFollowing} streaming={busy && !loading && item.id === assistantId} />}
+        {content && <MessageContent content={content} role={item.role} sessionId={sessionId} files={files} onExpand={pauseFollowing} streaming={busy && !loading && item.id === assistantId} />}
       </article>;
     }
     if (index > 0 && source[index - 1].kind === 'tool') return null;
@@ -153,14 +163,14 @@ export function MessageList({ footer, items, busy, loading, modelStatus = null, 
             }}>{loadingMore ? '正在加载…' : '加载更多历史'}</button>}
             {historyError && <span role="alert">{historyError}</span>}
           </div>}
-          {loading && !hasItems ? <div className="empty-state"><span className="loading-dot" />加载会话…</div>
+          {loading && !hasItems && !progress ? <div className="empty-state"><span className="loading-dot" />加载会话…</div>
             : !hasItems ? <div className="empty-state"><div className="welcome-mark"><Icon name="chat" size={26} /></div>
               <h1>{sessionId ? '暂无会话消息' : '开始一段对话'}</h1>
               {progress ?? <p>发送消息，开始对话。</p>}</div>
             : <div className="message-list">{items.map((item, index) => <Fragment key={item.id}>
-              {index === progressIndex && progress}
+              {!optimistic && index === progressIndex && progress}
               {item.kind === 'report'
-              ? <ReportCard key={item.id} item={item} sessionId={sessionId} disclosures={disclosures}>
+              ? <ReportCard key={item.id} item={item} sessionId={sessionId} files={files} disclosures={disclosures}>
                 {item.process.map((_, index) => renderExecutionAt(item.process, index))}
               </ReportCard>
               : item.kind === 'context'
@@ -171,13 +181,14 @@ export function MessageList({ footer, items, busy, loading, modelStatus = null, 
                 </div>
                 : renderExecutionAt(items, index)}
             </Fragment>)}
-              {progressIndex === items.length && progress}
+              {!optimistic && progressIndex === items.length && progress}
               {outbox.map(message => <article key={`user:${message.id}`} className="message user" aria-label="你的消息">
                 {sessionId && message.images.length > 0 && <MessageImages ids={message.images} assets={images} sessionId={sessionId} />}
                 <UserMessageContent onExpand={pauseFollowing} content={message.content || (message.files.length ? '附件' : '')} />
                 {message.retry && <button type="button" className="icon-button message-retry" title="重试发送" aria-label="重试发送"
                   onClick={() => onRetry?.(message.id)}><Icon name="refresh" size={16} /></button>}
               </article>)}
+              {optimistic && progress}
             </div>}
         </div>
         <div ref={footerBox} className="workspace-bottom">

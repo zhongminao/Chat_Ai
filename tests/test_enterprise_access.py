@@ -393,6 +393,88 @@ class EnterpriseFeatureTests(TestCase):
             self.assertIn(target, start['prompt'])
             self.assertNotIn(str(self.root), start['prompt'])
 
+    def test_artifact_download_permissions_headers_and_no_host_fallback(self):
+        from agent.enterprise.artifacts import ArtifactTooLarge
+        from agent.enterprise.sandbox import Sandbox
+
+        runtime = self.registry.items[self.b]
+        name = '报告 #?.html'
+        (runtime.session.workspace / name).write_text('private host data')
+        data = b'<script>alert(1)</script>\x00\xff'
+        url = f'/api/sessions/{self.b}/files/artifact'
+        params = {'path': '/workspace/' + name}
+        with (patch.object(self.registry, 'get', side_effect=AssertionError('no runtime creation')),
+              patch.object(Sandbox, '_kubectl', side_effect=AssertionError('no Pod creation')),
+              patch.object(Sandbox, 'export_artifact', autospec=True, return_value=data) as export):
+            self.assertEqual(self.client.get(url, params=params).status_code, 401)
+            self.assertEqual(self.client.get(url, params=params, headers=self.alice).status_code, 404)
+            self.assertEqual(self.client.get(url, params={'path': '/etc/passwd'}, headers=self.bob).status_code, 404)
+            export.assert_not_called()
+            response = self.client.get(url, params=params, headers={**self.bob, 'range': 'bytes=0-5'})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.content, data)
+            self.assertEqual(response.headers['content-type'], 'application/octet-stream')
+            self.assertEqual(response.headers['x-content-type-options'], 'nosniff')
+            self.assertEqual(response.headers['content-security-policy'], 'sandbox')
+            self.assertEqual(response.headers['cache-control'], 'private, no-store')
+            self.assertEqual(response.headers['content-disposition'],
+                             "attachment; filename*=UTF-8''%E6%8A%A5%E5%91%8A%20%23%3F.html")
+            export.assert_called_once_with(runtime.sandbox, '/workspace/' + name)
+            admin_url = f'/api/sessions/{self.a}/files/artifact'
+            self.assertEqual(self.client.get(admin_url, params=params, headers=self.alice).status_code, 200)
+            self.assertEqual(self.client.get(admin_url, params=params, headers=self.bob).status_code, 404)
+            self.assertEqual(self.client.post(f'/api/sessions/{self.a}/files', headers=self.alice,
+                                             files={'file': ('admin.txt', b'own')}).status_code, 200)
+            export.side_effect = FileNotFoundError
+            self.assertEqual(self.client.get(url, params=params, headers=self.bob).status_code, 404)
+            export.side_effect = ArtifactTooLarge
+            self.assertEqual(self.client.get(url, params=params, headers=self.bob).status_code, 413)
+            with patch.object(self.registry.accounts, 'authorized', side_effect=[True, False]):
+                export.side_effect = None
+                response = self.client.get(url, params=params, headers=self.bob)
+                self.assertEqual(response.status_code, 403)
+                self.assertNotIn(data, response.content)
+            self.app.state.file_uploads = False
+            self.assertEqual(self.client.get(url, params=params, headers=self.bob).status_code, 403)
+            self.app.state.file_uploads = True
+
+            old = self.registry.items.pop(self.b)
+            try:
+                export.reset_mock()
+                self.assertEqual(self.client.get(url, params=params, headers=self.bob).status_code, 404)
+                export.assert_not_called()
+            finally:
+                self.registry.items[self.b] = old
+
+    def test_upload_checks_actual_multipart_bytes_and_rechecks_admission_on_save(self):
+        from agent.enterprise.attachments import MAX_FILE_BYTES, MAX_REQUEST_BYTES
+        from agent.storage.files import FileStore
+
+        url = f'/api/sessions/{self.b}/files'
+        content = b'--abc\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\n\r\nhello\r\n--abc--\r\n'
+        headers = {**self.bob, 'content-type': 'multipart/form-data; boundary=abc'}
+        store = FileStore(self.registry.store.path(self.b))
+        for size, status in ((None, 411), ('bogus', 411), (MAX_REQUEST_BYTES + 1, 413),
+                             (len(content) - 1, 413), (len(content) + 1, 400)):
+            with self.subTest(size=size):
+                declared = {'content-length': str(size)} if size is not None else {'transfer-encoding': 'chunked'}
+                response = self.client.post(url, headers={**headers, **declared}, content=content)
+                self.assertEqual(response.status_code, status, response.text)
+                self.assertFalse(store.root.exists())
+        duplicate_headers = [*headers.items(), ('content-length', str(len(content))), ('content-length', str(len(content)))]
+        self.assertEqual(self.client.post(url, headers=duplicate_headers, content=content).status_code, 411)
+        response = self.client.post(url, headers=headers, content=content.rsplit(b'--abc--', 1)[0])
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertFalse(store.root.exists())
+        # Content-Length is valid and under the multipart cap, but the actual file exceeds 4 MiB.
+        response = self.client.post(url, headers=self.bob, files={'file': ('large.bin', b'x' * (MAX_FILE_BYTES + 1))})
+        self.assertEqual(response.status_code, 413, response.text)
+        self.assertEqual(list(store.root.iterdir()), [])
+        with patch.object(self.registry.accounts, 'authorized', return_value=False):
+            response = self.client.post(url, headers=headers, content=content)
+        self.assertEqual(response.status_code, 403, response.text)
+        self.assertEqual(list(store.root.iterdir()), [])
+
     def test_member_gets_only_reviewed_mcp_tools(self):
         from types import SimpleNamespace
 

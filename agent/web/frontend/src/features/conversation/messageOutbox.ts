@@ -21,11 +21,13 @@ export function hasSavedMessages(session: string) {
 export class MessageOutbox {
   private sessions = new Map<string, OutboxEntry[]>();
 
+  constructor(private readonly persist = true) {}
+
   entries(session: string): OutboxEntry[] {
     const cached = this.sessions.get(session);
     if (cached) return cached;
     let entries: OutboxEntry[] = [];
-    try {
+    if (this.persist) try {
       const saved: OutgoingMessage[] = JSON.parse(sessionStorage.getItem(storageKey(session)) ?? '[]');
       entries = saved.map(message => ({ ...message, retry: !message.rejected }));
     } catch { /* Some browsers disable tab storage. Keep the in-memory copy. */ }
@@ -64,6 +66,7 @@ export class MessageOutbox {
 
   private save(session: string, entries: OutboxEntry[]) {
     this.sessions.set(session, entries);
+    if (!this.persist) return;
     try {
       if (entries.length) sessionStorage.setItem(storageKey(session), JSON.stringify(entries));
       else sessionStorage.removeItem(storageKey(session));

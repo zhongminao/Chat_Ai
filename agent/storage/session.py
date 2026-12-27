@@ -12,6 +12,7 @@ from typing import Any, Callable
 from .database import Database
 from .event_log import EventLog
 from .images import ImageStore
+from ..enterprise.settings import is_guest_owner
 
 
 @dataclass(frozen=True)
@@ -50,7 +51,10 @@ class SessionStore:
                         singleton INTEGER PRIMARY KEY CHECK (singleton=1), issuer TEXT NOT NULL)''')
                     connection.execute('INSERT INTO enterprise_installation VALUES (1, ?)', (issuer,))
             with self.database.connect() as connection:
-                sessions = connection.execute('SELECT id, event_seq FROM sessions').fetchall()
+                sessions = connection.execute("SELECT id, json_extract(metadata, '$.owner_id') AS owner FROM sessions").fetchall()
+            # Guest identities do not survive restart. An interrupted erasure
+            # may already have removed their journals; the startup sweep retries.
+            sessions = [row for row in sessions if not issuer or not is_guest_owner(row['owner'])]
             for row in sessions:
                 journal = self.root / row['id'] / 'events.jsonl'
                 if not journal.is_file():
@@ -154,6 +158,35 @@ class SessionStore:
     def children(self, session_id: str) -> list[str]:
         with self.database.connect() as connection:
             return [row['id'] for row in connection.execute('SELECT id FROM sessions WHERE parent_session_id=?', (session_id,))]
+
+    def guest_sessions(self, owner_id=None):
+        if not self.issuer or (owner_id is not None and not is_guest_owner(owner_id)):
+            raise ValueError('Guest session storage requires an enterprise guest identity')
+        with self.database.connect() as connection:
+            rows = connection.execute("""SELECT id, json_extract(metadata, '$.owner_id') AS owner FROM sessions
+                WHERE json_extract(metadata, '$.owner_id') GLOB 'guest:*'
+                AND (? IS NULL OR json_extract(metadata, '$.owner_id') = ?)
+                ORDER BY parent_session_id IS NULL""", (owner_id, owner_id))
+            return {row['id']: row['owner'] for row in rows}
+
+    def erase_guest(self, session_id, owner_id):
+        if not self.issuer or not is_guest_owner(owner_id) or not self.owns(session_id, owner_id):
+            raise FileNotFoundError(session_id)
+        directory = self.path(session_id)
+        if directory.is_dir():
+            shutil.rmtree(directory)
+        elif directory.exists():
+            raise ValueError('Invalid guest session directory')
+        # Keep the owner row as a durable cleanup handle until file removal
+        # succeeds, including across a crash between these two operations.
+        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        with self.database.connect(write=True) as connection:
+            connection.execute('DELETE FROM sessions WHERE id=?', (session_id,))
+        self._event_indexes.pop(session_id, None)
 
     def delete(self, session_id: str, *, children: Sequence[str] = ()) -> None:
         identifiers = [*children, session_id]

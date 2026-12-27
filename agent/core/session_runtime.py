@@ -200,9 +200,14 @@ class SessionRuntime:
             return self.steering.run_id
         return None
 
-    def guide_web(self, identifier: str, run_id: str, content: str, images: list[str], files: list[str]) -> dict:
+    def guide_web(self, identifier: str, run_id: str, content: str, images: list[str], files: list[str], *,
+                  account=None) -> dict:
         fingerprint = message_fingerprint(content, images, files)
         with self.lock:
+            accounts = self.registry.accounts
+            if accounts and (not account or account['id'] != self.meta.get('owner_id') or
+                             not accounts.authorized(account)):
+                raise PermissionError('Account access denied')
             if (sequence := self.steering.web_receipt(identifier, run_id, fingerprint)) is not None:
                 return {'accepted': True, 'queued_seq': sequence}
             if self.parent_session_id or run_id != self._accepting_run():

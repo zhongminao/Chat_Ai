@@ -1,5 +1,7 @@
 """Session lookup, child creation and the agent producer for the generic monitor."""
 import json
+import logging
+from subprocess import TimeoutExpired
 import threading
 from contextlib import ExitStack
 from pathlib import Path
@@ -7,6 +9,7 @@ from pathlib import Path
 from .monitor import Monitor
 from .session_runtime import SessionBusy, SessionRuntime
 from ..enterprise.accounts import Accounts
+from ..enterprise.sandbox import Sandbox
 from ..enterprise.settings import is_guest_owner
 from ..storage.session import SessionStore
 from ..storage.agent_to_agent_mailbox import AgentToAgentMailbox
@@ -14,6 +17,9 @@ from ..storage import reports
 from ..agentsessionstate.config import load
 from ..agentsessionstate.input import UserInput
 from ..model.catalog import ModelCatalog
+
+
+logger = logging.getLogger(__name__)
 
 
 class SessionRegistry:
@@ -224,17 +230,45 @@ class SessionRegistry:
         for _, rt in runtimes:
             rt.stop()
         cleaned = True
-        for key, rt in runtimes:
-            rt.processes.close()
-            if rt.sandbox and rt.sandbox.uid is not None:
-                # The broker keeps its trusted UID when deletion fails; retry on the next sweep.
+        for _, rt in runtimes:
+            # Wait for the worker's terminal events and resource close rather
+            # than erasing storage while it can still write. Retry next sweep.
+            if rt.worker.is_alive():
+                cleaned = False
+            elif rt.sandbox and rt.sandbox.uid is not None:
+                rt.sandbox.close()
+                if rt.sandbox.uid is not None:
+                    cleaned = False
+        return cleaned and self.erase_guest_sessions(owner_id)
+
+    def erase_guest_sessions(self, owner_id):
+        cleaned = True
+        with self.lock:
+            sessions = [(key, self.items.get(key)) for key in self.store.guest_sessions(owner_id)]
+        for key, runtime in sessions:
+            if runtime is not None and (not runtime.closed or runtime.worker.is_alive()):
                 cleaned = False
                 continue
-            with self.lock:
-                if self.items.get(key) is rt:
-                    self.items.pop(key)
+            try:
+                if settings := self.config.enterprise.sandbox:
+                    sandbox = runtime.sandbox if runtime else Sandbox(settings, key, self.store.path(key))
+                    if sandbox:
+                        sandbox.retire_orphan()
+                # Serialize against file writes and guest session creation.
+                with self.lock:
+                    if not self.store.owns(key, owner_id):
+                        continue
+                    self.store.erase_guest(key, owner_id)
+                    self.items.pop(key, None)
                     self.monitors.pop(key, None)
+            except (OSError, ValueError, RuntimeError, TimeoutExpired) as exc:
+                logger.warning('Guest session cleanup failed for %s (%s); will retry', key, type(exc).__name__)
+                cleaned = False
         return cleaned
+
+    def orphaned_guest_owners(self):
+        with self.lock:
+            return {owner for key, owner in self.store.guest_sessions().items() if key not in self.items}
 
     def close_processes(self):
         with self.lock:
@@ -256,7 +290,17 @@ class SessionRegistry:
                 raise SessionBusy("主会话或子任务正在运行，请先停止后再删除。")
             for runtime in runtimes:
                 runtime.processes.close()
-            self.store.delete(session_id, children=children)
+            owner = meta.get('owner_id')
+            if self.accounts and is_guest_owner(owner):
+                if any(rt.sandbox and rt.sandbox.uid is not None for rt in runtimes):
+                    raise SessionBusy('会话沙箱回收未完成，请稍后重试。')
+                for runtime in runtimes:
+                    if runtime.sandbox:
+                        runtime.sandbox.retire_orphan()
+                for identifier in identifiers:
+                    self.store.erase_guest(identifier, owner)
+            else:
+                self.store.delete(session_id, children=children)
             for runtime in runtimes:
                 runtime.closed = True
                 runtime.queue.put(None)

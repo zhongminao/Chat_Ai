@@ -25,7 +25,7 @@ function Workspace({ account }: { account?: EnterpriseIdentity }) {
   const sessions = useSessions();
   const textOnly = Boolean(account && account.tools_enabled !== true);
   const approvals = useApprovals(textOnly ? null : sessions.selected);
-  const conversation = useConversation(sessions.selected, sessions.sessions, () => { void sessions.refresh(); });
+  const conversation = useConversation(sessions.selected, sessions.sessions, () => { void sessions.refresh(); }, account?.role !== 'guest');
   const newConversation = useNewConversation(id => { sessions.select(id); void sessions.refresh(); }, conversation.sendTo, sessions.defaultModel, sessions.models, Boolean(account), textOnly);
   const isDraft = sessions.selected === null;
   const draftSending = isDraft && newConversation.sending;
@@ -81,11 +81,14 @@ function Workspace({ account }: { account?: EnterpriseIdentity }) {
         </div>}
       </div>
       <MessageList key={`messages:${sessions.selected ?? 'empty'}`} items={conversation.items} outbox={conversation.outbox} onRetry={conversation.retryMessage}
-        busy={conversation.busy && (conversation.execution !== null || conversation.outbox.length === 0)} assistantId={conversation.assistantId} modelStatus={modelStatus}
+        busy={conversation.busy && conversation.session !== null && (conversation.ready || !conversation.error)}
+        assistantId={conversation.assistantId} modelStatus={modelStatus} modelRecovering={conversation.modelActivity?.recovering}
+        stopping={conversation.pending === 'stop'}
         waitingCallIds={waitingCallIds} hasMore={conversation.hasMore} loadingMore={conversation.loadingMore}
         historyError={conversation.historyError} onLoadMore={() => { void conversation.loadMore(); }} revision={conversation.revision}
-        sessionId={sessions.selected} images={conversation.images} canAnswer={!textOnly && conversation.ready && conversation.connected}
-        loading={loadingConversation}
+        sessionId={sessions.selected} files={account ? account.files_enabled ? 'pod' : 'none' : 'local'}
+        images={conversation.images} canAnswer={!textOnly && conversation.ready && conversation.connected}
+        loading={loadingConversation} draftSending={draftSending}
         footer={<Composer key={`composer:${sessions.selected ?? 'empty'}`} ready={isDraft ? !sessions.loading : conversation.ready} connected={isDraft || conversation.connected}
             textOnly={textOnly} accessMode={isDraft ? newConversation.accessMode : approvals.snapshot?.mode ?? 'audit'}
             accessDisabled={isDraft ? draftSending : !approvals.snapshot || approvals.pending || Boolean(approvals.snapshot.pending.length)}

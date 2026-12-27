@@ -57,3 +57,13 @@ describe('LaTeX blocks', () => {
     expect(html).toContain('E=mc^2');
   });
 });
+
+it('routes enterprise workspace files only to the same-session artifact endpoint', () => {
+  const content = '[报告](./doc/report%20one.txt) [绝对](</workspace/doc/x.txt>) [越界](./%2e%2e/secret)';
+  const pod = renderToStaticMarkup(<MarkdownContent content={content} sessionId="abc" files="pod" />);
+  expect(pod).toContain('href="/api/sessions/abc/files/artifact?path=doc%2Freport%20one.txt"');
+  expect(pod).toContain('href="/api/sessions/abc/files/artifact?path=doc%2Fx.txt"');
+  expect(pod).not.toContain('secret');
+  const disabled = renderToStaticMarkup(<MarkdownContent content={content} sessionId="abc" files="none" />);
+  expect(disabled).not.toContain('href=');
+});

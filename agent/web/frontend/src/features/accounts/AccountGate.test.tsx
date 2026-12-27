@@ -8,11 +8,11 @@ vi.mock('./AccountsPanel', () => ({ AccountsPanel: ({ selfId }: { selfId: string
 
 type GateState = AccountIdentity | { mode: 'loading' | 'signed-out' | 'denied' | 'error' };
 const state = vi.hoisted(() => ({
-  account: { mode: 'loading' } as GateState, section: null as string | null, effects: [] as (() => () => void)[],
+  account: { mode: 'loading' } as GateState, section: null as string | null, effects: [] as (() => void | (() => void))[],
 }));
 vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
-  useEffect: (effect: () => () => void) => { state.effects.push(effect); },
+  useEffect: (effect: () => void | (() => void)) => { state.effects.push(effect); },
   useState: (initial: unknown) => initial && typeof initial === 'object' && 'mode' in initial
     ? [state.account, (account: GateState) => { state.account = account; }]
     : [initial === null ? state.section : initial, vi.fn()],
@@ -37,7 +37,7 @@ async function bootstrap(response: Response) {
     await vi.waitFor(() => expect(state.account.mode).not.toBe('loading'));
     expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/account', expect.any(Object));
   } finally {
-    cleanups.forEach(cleanup => cleanup());
+    cleanups.forEach(cleanup => cleanup?.());
   }
 }
 

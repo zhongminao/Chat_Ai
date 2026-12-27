@@ -132,10 +132,27 @@ async def lifespan(app: FastAPI):
     # never mistakes an uninitialized directory for an offline default provider.
     if catalog and (enterprise is None or enterprise.model_discovery):
         await asyncio.to_thread(refresh_catalog, catalog, timeout=MODEL_REFRESH_TIMEOUT)
+    cleanup = None
+    if enterprise:
+        owners = await asyncio.to_thread(registry.orphaned_guest_owners)
+
+        async def erase_orphans():
+            while owners and not app.state.stopping.is_set():
+                for owner in tuple(owners):
+                    if await asyncio.to_thread(registry.erase_guest_sessions, owner):
+                        owners.remove(owner)
+                if owners:
+                    await asyncio.sleep(2)
+
+        if owners:
+            cleanup = asyncio.create_task(erase_orphans())
     with shutdown_signals(app.state.stopping):
         try:
             yield
         finally:
+            if cleanup:
+                app.state.stopping.set()
+                await cleanup
             if close_processes := getattr(registry, "close_processes", None):
                 await asyncio.to_thread(close_processes)
 
@@ -175,7 +192,7 @@ def runtime(session_id: str) -> SessionRuntime:
 
 for resource in (image_router, workspace_file_router):
     api.include_router(resource(session_store), dependencies=[Depends(forbid_guest)])
-api.include_router(file_router(session_store, enterprise=bool(enterprise)))
+api.include_router(file_router(session_store, enterprise_registry=registry if enterprise else None))
 api.include_router(account_router)
 
 
@@ -351,8 +368,7 @@ def switch_model(session_id: str, request: SwitchModelRequest):
 
 
 def check_message_attachments(account, message):
-    if account and (message.images or (message.files and
-                    (not app.state.file_uploads or account['role'] == 'guest'))):
+    if account and (message.images or (message.files and not app.state.file_uploads)):
         raise HTTPException(400, 'These attachments are not available in this enterprise session')
 
 
@@ -391,8 +407,11 @@ def resume(session_id: str, request: ResumeTurnRequest, account: Account = None)
 def guide(session_id: str, message: GuidanceRequest, account: Account = None):
     check_message_attachments(account, message)
     check_guest_message(account, message.content)
-    return runtime(session_id).guide_web(message.message_id, message.run_id,
-                                         message.content, message.images, message.files)
+    try:
+        return runtime(session_id).guide_web(message.message_id, message.run_id, message.content,
+                                             message.images, message.files, **({'account': account} if account else {}))
+    except PermissionError as exc:
+        raise HTTPException(403, 'Account access denied') from exc
 
 
 @api.delete('/api/sessions/{session_id}/guidance/{message_id:path}')

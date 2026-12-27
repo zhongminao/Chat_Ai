@@ -1,6 +1,7 @@
 """Web authorization for requests from a separately authenticated OIDC proxy."""
 import asyncio
 from hmac import compare_digest
+from time import monotonic
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -93,8 +94,9 @@ def account_info(request: Request, response: Response, account: Account):
     response.headers['Cache-Control'] = 'no-store'
     if account is None:
         return {'mode': 'local'}
-    return {'mode': 'enterprise', 'files_enabled': request.app.state.file_uploads and account['role'] != 'guest',
+    return {'mode': 'enterprise', 'files_enabled': request.app.state.file_uploads,
             'tools_enabled': _account_service(request).settings.sandbox is not None,
+            **({'guest_expires_in': max(0, account['guest'].deadline - monotonic())} if 'guest' in account else {}),
             **{key: account[key] for key in ('id', 'name', 'role')}}
 
 

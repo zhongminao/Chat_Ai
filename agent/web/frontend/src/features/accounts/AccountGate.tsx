@@ -1,6 +1,7 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, ApiError } from '../../api/client';
 import type { AccountIdentity } from '../../api/types';
+import { clearNewConversationAttachments } from '../conversation/newConversationAttachments';
 import { SIGN_IN, SIGN_OUT } from './accountLabels';
 import './accounts.css';
 
@@ -9,6 +10,7 @@ type AccountState = AccountIdentity | { mode: 'loading' | 'signed-out' | 'denied
 export function AccountGate({ children }: { children: (account: AccountIdentity) => ReactNode }) {
   const [account, setAccount] = useState<AccountState>({ mode: 'loading' });
   const [attempt, setAttempt] = useState(0);
+  const previousGuest = useRef<string | null>(null);
   const recheck = () => { setAccount({ mode: 'loading' }); setAttempt(value => value + 1); };
   useEffect(() => {
     // Back/forward cache can otherwise revive a workspace after proxy logout.
@@ -22,6 +24,9 @@ export function AccountGate({ children }: { children: (account: AccountIdentity)
       if (abort.signal.aborted) return;
       if (value?.mode === 'local' || (value?.mode === 'enterprise' && typeof value.id === 'string' &&
         typeof value.name === 'string' && (value.role === 'admin' || value.role === 'member' || value.role === 'guest'))) {
+        const guest = value.mode === 'enterprise' && value.role === 'guest' ? value.id : null;
+        if (previousGuest.current && previousGuest.current !== guest) clearNewConversationAttachments();
+        previousGuest.current = guest;
         setAccount(value);
       } else setAccount({ mode: 'error' });
     }).catch(error => {
@@ -31,6 +36,18 @@ export function AccountGate({ children }: { children: (account: AccountIdentity)
     });
     return () => abort.abort();
   }, [attempt]);
+
+  useEffect(() => {
+    if (account.mode !== 'enterprise' || account.role !== 'guest') return;
+    const remaining = account.guest_expires_in;
+    if (typeof remaining !== 'number' || !Number.isFinite(remaining)) return;
+    const timer = window.setTimeout(() => {
+      clearNewConversationAttachments();
+      setAccount({ mode: 'loading' });
+      setAttempt(value => value + 1);
+    }, Math.max(0, remaining) * 1000);
+    return () => window.clearTimeout(timer);
+  }, [account]);
 
   if (account.mode === 'local' || account.mode === 'enterprise') return children(account);
   return <main className="account-gate">

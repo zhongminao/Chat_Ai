@@ -7,6 +7,7 @@ import warnings
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event, Thread
 from time import monotonic, sleep, time
 from types import SimpleNamespace
 from unittest import TestCase
@@ -26,7 +27,7 @@ from oauthlib.oauth2 import WebApplicationClient
 from agent.agentsessionstate.config import load
 from agent.core.session_registry import SessionRegistry
 from agent.enterprise.settings import EnterpriseSettings, SandboxSettings
-from agent.enterprise.sandbox import Sandbox
+from agent.enterprise.sandbox import NAMESPACE, RUNTIME, Sandbox
 from agent.model.protocol import ModelChunk, ToolCallDelta
 from agent.tools.result import ToolResult
 from deploy.enterprise.oidc.gateway import FLOW_COOKIE, GUEST_COOKIE, SESSION_COOKIE, OIDCIngress, create_app
@@ -391,7 +392,9 @@ class OIDCGuestSandboxTests(OIDCFixture):
         while session in self.registry.items and monotonic() < until:
             sleep(.01)
         self.assertNotIn(session, self.registry.items)
-        self.assertTrue(self.registry.store.path(session).is_dir(), 'Guest cleanup must preserve the journal')
+        self.assertFalse((self.registry.store.root / session).exists(), 'Guest files and journal must be erased')
+        with self.assertRaises(FileNotFoundError):
+            self.registry.store.metadata(session)
 
     def test_guest_isolation_admin_login_and_fresh_guest_after_logout(self):
         c = self.browser
@@ -402,7 +405,7 @@ class OIDCGuestSandboxTests(OIDCFixture):
         guest = response.json()
         self.assertEqual(guest['role'], 'guest')
         self.assertIs(guest['tools_enabled'], True)
-        self.assertIs(guest['files_enabled'], False)
+        self.assertIs(guest['files_enabled'], True)
         self.assertIn('HttpOnly', response.headers['set-cookie'])
         token = c.cookies[GUEST_COOKIE]
         self.assertEqual(c.get('/api/accounts').status_code, 403)
@@ -417,12 +420,103 @@ class OIDCGuestSandboxTests(OIDCFixture):
         with TestClient(self.gateway, base_url=ORIGIN, follow_redirects=False) as other:
             self.assertNotEqual(other.get('/api/account').json()['id'], guest['id'])
             self.assertEqual(other.get(f'/api/sessions/{session}/history').status_code, 404)
+        (self.registry.store.path(session) / 'guest-artifact.txt').write_text('ephemeral')
         self.assertEqual(self.login().json()['role'], 'admin')
         self.wait_retired(session)
         self.assertEqual(c.get(f'/api/sessions/{session}/history').status_code, 404)
         self.assertEqual(c.get('/oauth2/sign_out').status_code, 303)
         self.assertEqual(c.get('/api/sessions', headers={'cookie': f'{GUEST_COOKIE}={token}'}).status_code, 401)
         self.assertNotEqual(c.get('/api/account').json()['id'], guest['id'])
+
+    def test_guest_ordinary_upload_and_artifact_are_owned_and_narrowly_enabled(self):
+        c = self.browser
+        origin = {'origin': ORIGIN}
+        c.get('/api/account')
+        session = c.post('/api/sessions', headers=origin).json()['id']
+        base = f'/api/sessions/{session}'
+        files = {'file': ('blob.bin', b'\xff' * 20_000)}
+        reply = c.post(base + '/files', files=files, headers=origin)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(reply.json()['file']['size'], 20_000)
+        identifier = reply.json()['file']['id']
+        for path in ('/files/', '/files/folder', '/files/artifact', '/images', '/workspace/x'):
+            with self.subTest(path=path):
+                self.assertEqual(c.post(base + path, files=files, headers=origin).status_code, 403)
+        self.assertEqual(c.patch(base + '/files', files=files, headers=origin).status_code, 403)
+        self.assertEqual(c.post('/api/sessions/bad-id/files', files=files, headers=origin).status_code, 403)
+        self.assertEqual(c.post(base + '/messages', headers=origin, content=b'x'*20_000).status_code, 413)
+        self.assertEqual(c.post(base + '/files', headers={**origin, 'transfer-encoding': 'chunked'},
+                                files=files).status_code, 411)
+        self.assertEqual(c.post(base + '/files', headers={**origin, 'content-length': '3'}, files=files).status_code, 413)
+        self.assertEqual(c.post(base + '/files', headers={**origin, 'content-length': '4300000'}, files=files).status_code, 413)
+        with patch.object(self.gateway, 'file_uploads', False):
+            self.assertEqual(c.post(base + '/files', files=files, headers=origin).status_code, 403)
+
+        with (patch.object(Sandbox, 'import_attachment', autospec=True, return_value='/workspace/.uploads/file') as relay,
+              patch('agent.model.catalog.ModelCatalog.get_binding', return_value=(object(), object())),
+              patch('agent.workflows.turn.nodes.stream', return_value=iter([ModelChunk(content='ok', finish_reason='stop')]))):
+            reply = c.post(base + '/messages', headers=origin, json={'client_message_id': str(uuid4()),
+                           'files': [identifier], 'content': 'read file'})
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.registry.wait()
+            relay.assert_called_once_with(self.registry.items[session].sandbox, identifier + '.bin', b'\xff' * 20_000)
+
+        artifact = base + '/files/artifact'
+        with (patch.object(Sandbox, 'export_artifact', autospec=True, return_value=b'<svg onload="doNotRun()">') as export,
+              TestClient(self.gateway, base_url=ORIGIN, follow_redirects=False) as other):
+            other.get('/api/account')
+            self.assertEqual(other.post(base + '/files', files=files, headers=origin).status_code, 404)
+            self.assertEqual(other.get(artifact, params={'path': 'render.svg'}).status_code, 404)
+            self.assertEqual(c.get(artifact, params={'path': 'render.svg'},
+                                   headers={'sec-fetch-site': 'cross-site'}).status_code, 403)
+            export.assert_not_called()
+            reply = c.get(artifact, params={'path': 'render.svg'}, headers={'sec-fetch-site': 'same-origin'})
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertEqual(reply.headers['content-type'], 'application/octet-stream')
+            self.assertEqual(reply.headers['cache-control'], 'no-store')
+            self.assertIn('attachment;', reply.headers['content-disposition'])
+
+    def test_guest_expiry_during_multipart_cannot_recreate_storage(self):
+        c = self.browser
+        c.get('/api/account')
+        guest = self.gateway.guests[c.cookies[GUEST_COOKIE]]
+        session = c.post('/api/sessions', headers={'origin': ORIGIN}).json()['id']
+        started, release = Event(), Event()
+        body = b'--abc\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\n\r\nhello\r\n--abc--\r\n'
+        responses = []
+
+        def partial_body():
+            started.set()
+            if release.wait(3):
+                yield body
+
+        def upload():
+            # Async HTTPX ASGI transport preserves chunked request delivery; TestClient buffers generators.
+            async def request():
+                async def chunks():
+                    for chunk in await asyncio.to_thread(list, partial_body()):
+                        yield chunk
+
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.gateway), base_url=ORIGIN) as client:
+                    responses.append(await client.post(f'/api/sessions/{session}/files', content=chunks(), headers={
+                        'cookie': f'{GUEST_COOKIE}={c.cookies[GUEST_COOKIE]}', 'origin': ORIGIN,
+                        'content-type': 'multipart/form-data; boundary=abc', 'content-length': str(len(body)),
+                    }))
+
+            asyncio.run(request())
+
+        thread = Thread(target=upload)
+        thread.start()
+        try:
+            self.assertTrue(started.wait(2), responses)
+            guest.deadline = 0
+            self.wait_retired(session)
+        finally:
+            release.set()
+            thread.join(3)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual([reply.status_code for reply in responses], [403])
+        self.assertFalse((self.registry.store.root / session).exists())
 
     def test_public_web_results_rerank_for_guest_member_and_admin(self):
         browser = self.browser
@@ -480,6 +574,33 @@ class OIDCGuestSandboxTests(OIDCFixture):
                     self.assertEqual(mcp.call_count, 2)
         self.assertEqual(self.discovery.call_count, 3)
 
+    def test_restart_retries_orphan_erasure_without_touching_member_data(self):
+        cfg = self.registry.config
+        guest = 'guest:simulated-crash'
+        orphan = self.registry.store.create(owner_id=guest)
+        already_removed = self.registry.store.create(owner_id=guest)
+        member = self.registry.store.create(owner_id='retained-member')
+        already_removed.events.path.unlink()  # crash partway through erasure
+        (orphan.directory / '.enterprise-sandbox').touch()
+        (orphan.directory / 'file.txt').write_text('temporary data')
+        restarted = SessionRegistry(cfg)
+        self.addCleanup(restarted.store.database.close)
+        self.assertEqual(restarted.orphaned_guest_owners(), {guest})
+        pod = {'metadata': {'uid': 'orphan-id', 'name': f'agent-{orphan.id}', 'namespace': NAMESPACE,
+                            'labels': {'app': 'chat-ai-runner'}}, 'spec': {'runtimeClassName': RUNTIME}}
+        with (patch.object(Sandbox, '_get', side_effect=[RuntimeError('offline'), pod, None]),
+              patch.object(Sandbox, '_delete') as delete):
+            with self.assertLogs('agent.core.session_registry', 'WARNING'):
+                self.assertFalse(restarted.erase_guest_sessions(guest))
+            self.assertTrue(orphan.directory.is_dir())
+            self.assertTrue(restarted.erase_guest_sessions(guest))
+            delete.assert_called_once_with('orphan-id')
+        self.assertEqual(restarted.orphaned_guest_owners(), set())
+        self.assertFalse(orphan.directory.exists())
+        self.assertFalse(already_removed.directory.exists())
+        self.assertTrue(restarted.store.owns(member.id, 'retained-member'))
+        self.assertTrue(member.events.path.exists())
+
     def test_guest_expiry_cancels_an_active_turn(self):
         c = self.browser
         c.get('/api/account')
@@ -508,7 +629,8 @@ class OIDCGuestSandboxTests(OIDCFixture):
             rt.worker.join(2)
         self.assertFalse(rt.worker.is_alive())
         self.assertFalse(rt.approvals.snapshot()['pending'])
-        self.assertEqual(rt.session.events.read()[-1]['type'], 'turn.cancelled')
+        with self.assertRaises(FileNotFoundError):
+            rt.session.events.read()
 
     def test_guest_tools_stay_in_own_sandbox_and_logout_or_expiry_retires_it(self):
         c = self.browser

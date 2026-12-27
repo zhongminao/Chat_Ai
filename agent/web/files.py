@@ -1,17 +1,23 @@
-"""Upload and MP4 playback transport for session-owned opaque attachments."""
+"""Session-owned uploads, local video playback and enterprise Pod downloads."""
 import asyncio
 from contextlib import ExitStack
+from urllib.parse import quote
 
+import anyio
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
+from python_multipart.exceptions import MultipartParseError
 from starlette.datastructures import MutableHeaders, UploadFile as FormUpload
+from starlette.formparsers import MultiPartException, MultiPartParser
+from starlette.requests import ClientDisconnect
 from starlette.types import Message, Receive, Scope, Send
 
-from ..storage.files import FileStore, FileTooLarge
+from ..storage.files import FileStore, FileTooLarge, safe_filename
 from ..enterprise import attachments
+from ..enterprise.artifacts import ArtifactTooLarge, artifact_parts
 from .enterprise import Account
 
-_VIDEO_HEADERS = {
+_FILE_HEADERS = {
     "Cache-Control": "private, no-store",
     "Content-Security-Policy": "sandbox",
     "X-Content-Type-Options": "nosniff",
@@ -29,7 +35,7 @@ class _VideoPlaybackResponse(Response):
             # FileResponse builds its own plain-text response for Range errors.
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
-                for name, value in _VIDEO_HEADERS.items():
+                for name, value in _FILE_HEADERS.items():
                     headers[name] = value
             await send(message)
 
@@ -39,7 +45,7 @@ class _VideoPlaybackResponse(Response):
             try:
                 file, info = stack.enter_context(self.store.open_video(self.file_id))
             except FileNotFoundError as exc:
-                raise HTTPException(404, "Video attachment not found", headers=_VIDEO_HEADERS) from exc
+                raise HTTPException(404, "Video attachment not found", headers=_FILE_HEADERS) from exc
             response = FileResponse(
                 f"/proc/self/fd/{file.fileno()}", stat_result=info,
                 media_type=self.media_type, headers={"Content-Disposition": "inline"},
@@ -51,37 +57,127 @@ class _VideoPlaybackResponse(Response):
             await response({**scope, "extensions": extensions}, receive, send_with_headers)
 
 
-def check_upload(request: Request, account: Account):
-    if not account:
-        return
-    if not request.app.state.file_uploads or account['role'] == 'guest':
-        raise HTTPException(403, 'Enterprise file uploads are not available')
-    lengths = request.headers.getlist('content-length')
-    if (len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdecimal()
-            or 'transfer-encoding' in request.headers):
-        raise HTTPException(411, 'Content-Length required')
-    if len(lengths[0]) > 7 or int(lengths[0]) > attachments.MAX_REQUEST_BYTES:
-        raise HTTPException(413, 'File exceeds 4 MiB')
+def check_files(request: Request):
+    if not request.app.state.file_uploads:
+        raise HTTPException(403, 'Enterprise file transfers are not available')
+
+
+class _BodyLengthError(MultiPartException):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+async def _bounded_body(request, length):
+    try:
+        async for chunk in request.stream():
+            length -= len(chunk)
+            if length < 0:
+                raise _BodyLengthError(413, 'Request exceeds Content-Length')
+            yield chunk
+    except ClientDisconnect as exc:
+        raise _BodyLengthError(400, 'Incomplete request body') from exc
+    if length:
+        raise _BodyLengthError(400, 'Incomplete request body')
+
+
+class _UploadParser(MultiPartParser):
+    complete = False
+
+    def on_end(self):
+        self.complete = True
+
+    async def parse(self):
+        try:
+            form = await super().parse()
+            if not self.complete:
+                raise MultiPartException('Incomplete multipart upload')
+            return form
+        except BaseException:
+            # Starlette cleans up its parser/OS errors, but not cancelled or truncated forms.
+            for spool in self._files_to_close_on_error:
+                spool.close()
+            raise
+
+
+def _authorized_runtime(registry, session_id, account, request):
+    # Caller holds the registry lock; do not instantiate a runtime on either transfer route.
+    ingress_active = request.scope.get('state', {}).get('enterprise_file_session_active')
+    if not account or not registry.accounts.authorized(account) or (ingress_active and not ingress_active()):
+        raise HTTPException(403, 'Account access denied')
+    if not registry.store.owns(session_id, account['id']):
+        raise HTTPException(404, 'Session not found')
+    runtime = registry.items.get(session_id)
+    if 'guest' in account and (runtime is None or runtime.closed):
+        raise HTTPException(404, 'Session not found')
+    return runtime
 
 
 # No body fields on the enterprise route: authorize and bound the request before parsing multipart.
-def file_router(sessions, enterprise=False) -> APIRouter:
+def file_router(sessions, *, enterprise_registry=None) -> APIRouter:
     router = APIRouter(prefix="/api/sessions/{session_id}/files")
 
-    if enterprise:
-        @router.post('', dependencies=[Depends(check_upload)])
-        async def upload_enterprise(session_id: str, request: Request):
-            async with request.form(max_files=1, max_fields=0) as form:
+    if enterprise_registry is not None:
+        registry = enterprise_registry
+
+        @router.post('', dependencies=[Depends(check_files)])
+        async def upload_enterprise(session_id: str, request: Request, account: Account):
+            try:
+                length = attachments.upload_content_length(request.headers)
+            except FileTooLarge as exc:
+                raise HTTPException(413, str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(411, str(exc)) from exc
+            if request.headers.get('content-type', '').split(';', 1)[0].strip().lower() != 'multipart/form-data':
+                raise HTTPException(400, 'Expected a multipart file upload')
+            parser = _UploadParser(request.headers, _bounded_body(request, length), max_files=1, max_fields=0)
+            try:
+                form = await parser.parse()
+            except _BodyLengthError as exc:
+                raise HTTPException(exc.status, exc.message) from exc
+            except (MultiPartException, MultipartParseError) as exc:
+                raise HTTPException(400, 'Invalid multipart file upload') from exc
+
+            def save(file):
+                # Serialize the check/write with session deletion and guest retirement.
+                with registry.lock:
+                    _authorized_runtime(registry, session_id, account, request)
+                    return attachments.upload(FileStore(sessions.path(session_id)), file.file, file.filename or 'file')
+
+            try:
                 file = form.get('file')
                 if not isinstance(file, FormUpload):
                     raise HTTPException(400, 'Expected one file')
-                try:
-                    record = await asyncio.to_thread(attachments.upload, FileStore(sessions.path(session_id)),
-                                                     file.file, file.filename or 'file')
-                except FileTooLarge as exc:
-                    raise HTTPException(413, str(exc)) from exc
-                record.pop('path', None)
-                return {'file': record}
+                # Wait for the worker before closing its spool even on a cancelled request.
+                record = await anyio.to_thread.run_sync(save, file)
+            except FileTooLarge as exc:
+                raise HTTPException(413, str(exc)) from exc
+            finally:
+                await form.close()
+            record.pop('path', None)
+            return {'file': record}
+
+        @router.get('/artifact', dependencies=[Depends(check_files)])
+        def download_artifact(session_id: str, path: str, request: Request, account: Account):
+            with registry.lock:
+                runtime = _authorized_runtime(registry, session_id, account, request)
+            if runtime is None or runtime.closed or runtime.sandbox is None:
+                raise HTTPException(404, 'Artifact not found')
+            try:
+                name = quote(safe_filename(artifact_parts(path)[-1]), safe='')
+                data = runtime.sandbox.export_artifact(path)
+            except ArtifactTooLarge:
+                data = None
+            except (FileNotFoundError, ValueError) as exc:
+                raise HTTPException(404, 'Artifact not found') from exc
+            with registry.lock:
+                if _authorized_runtime(registry, session_id, account, request) is not runtime or runtime.closed:
+                    raise HTTPException(404, 'Artifact not found')
+            if data is None:
+                raise HTTPException(413, 'Artifact exceeds 4 MiB')
+            return Response(data, media_type='application/octet-stream', headers={
+                **_FILE_HEADERS, 'Content-Disposition': f"attachment; filename*=UTF-8''{name}",
+            })
 
         # No enterprise video playback or folder upload endpoints.
         return router
@@ -96,7 +192,7 @@ def file_router(sessions, enterprise=False) -> APIRouter:
             if directory.name != session_id:
                 raise FileNotFoundError(session_id)
         except (OSError, RuntimeError) as exc:
-            raise HTTPException(404, "Session not found", headers=_VIDEO_HEADERS) from exc
+            raise HTTPException(404, "Session not found", headers=_FILE_HEADERS) from exc
         return _VideoPlaybackResponse(FileStore(directory), file_id)
 
     @router.post("")

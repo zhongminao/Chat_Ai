@@ -22,3 +22,17 @@ it('persists across refresh and reconciles by ID or the server-confirmed sequenc
   expect(new MessageOutbox().entries('one')).toEqual([]);
   expect(reloaded.entries('two')).toEqual([{ ...message, retry: true }]);
 });
+
+it('keeps guest sends strictly in memory, even with stale browser storage', () => {
+  const storage = { getItem: vi.fn(), setItem: vi.fn(), removeItem: vi.fn() };
+  vi.stubGlobal('sessionStorage', storage);
+  const guest = new MessageOutbox(false);
+  guest.set('guest-session', message);
+  expect(guest.entries('guest-session')).toEqual([message]);
+  expect(new MessageOutbox(false).entries('guest-session')).toEqual([]);
+  guest.clear('guest-session');
+  expect(guest.entries('guest-session')).toEqual([]);
+  expect(storage.getItem).not.toHaveBeenCalled();
+  expect(storage.setItem).not.toHaveBeenCalled();
+  expect(storage.removeItem).not.toHaveBeenCalled();
+});

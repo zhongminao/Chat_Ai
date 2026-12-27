@@ -19,9 +19,12 @@ def system_prompt(config, role, owner_id):
     if config.enterprise:
         if not config.enterprise.sandbox:
             return 'You are a conversational assistant. Answer directly in text. No tools are available.'
+        downloads = (' 输出可下载文件时，使用相对于工作区的 Markdown 链接，例如 [下载](./result.txt)。'
+                     if config.enterprise.file_uploads else '')
         if is_guest_owner(owner_id):
             return ('你是编程助手。文件和 Bash 工具仅能用于当前会话的 gVisor 沙箱，工作目录：{workspace}。'
-                    '只使用实际提供的工具。不可直接访问网络、宿主文件或其他会话。')
+                    '只使用实际提供的工具。不可直接访问网络、宿主文件或其他会话。' + downloads)
+        return role_prompt(config, role) + downloads
     return role_prompt(config, role)
 
 

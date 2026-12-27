@@ -17,6 +17,7 @@ from starlette.requests import Request
 from starlette.responses import PlainTextResponse, RedirectResponse
 
 from agent.enterprise.accounts import Guest
+from agent.enterprise.attachments import FileTooLarge, upload_content_length
 
 from .provider import CALLBACK, InvalidOIDC, Metadata, Provider
 
@@ -37,6 +38,8 @@ SESSION_LIMIT = 4096
 UPSTREAM_HEADERS = {b'x-chat-ai-proxy-secret', b'x-chat-ai-oidc-subject', b'cookie', b'authorization'}
 CONTROL_HEADERS = {'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'}
 OPAQUE = re.compile(r'[A-Za-z0-9_-]{43}\Z')
+SESSION_FILES = re.compile(r'/api/sessions/[a-f0-9]{32}/files\Z')
+ARTIFACT = re.compile(r'/api/sessions/[a-f0-9]{32}/files/artifact\Z')
 
 
 @dataclass
@@ -84,6 +87,7 @@ class OIDCIngress:
         self.app = app
         self.provider = provider
         self.secret = settings.proxy_secret.encode('ascii')
+        self.file_uploads = bool(settings.sandbox and settings.file_uploads)
         self.host = urlsplit(settings.origin).netloc.lower()
         self.client_factory = client_factory or new_http_client
         self.flows: dict[str, Flow] = {}
@@ -173,6 +177,7 @@ class OIDCIngress:
         if self.guests is not None:
             if guest := self.guests.get(cookie(request, GUEST_COOKIE)):
                 guest.deadline = 0
+                response.headers['Clear-Site-Data'] = '"storage"'
             set_cookie(response, GUEST_COOKIE)
 
     def sign_out(self, request):
@@ -204,7 +209,7 @@ class OIDCIngress:
         while True:
             await anyio.sleep(GUEST_SWEEP_SECONDS)
             async with anyio.create_task_group() as tasks:
-                for key, guest in self.guests.items():
+                for key, guest in tuple(self.guests.items()):
                     if not guest.active():
                         tasks.start_soon(retire, key, guest)
 
@@ -251,6 +256,9 @@ class OIDCIngress:
             headers.extend(((b'x-chat-ai-proxy-secret', self.secret),
                             (b'x-chat-ai-oidc-subject', session.subject.encode('ascii'))))
         guest_cookie = []
+        guest = None
+        upload = request.method == 'POST' and SESSION_FILES.fullmatch(path)
+        download = request.method == 'GET' and ARTIFACT.fullmatch(path)
         if not session and self.guests is not None and path.startswith('/api/') and self.local_navigation(request):
             now = monotonic()
             guest = self.guests.get(cookie(request, GUEST_COOKIE))
@@ -269,17 +277,36 @@ class OIDCIngress:
             if guest:
                 if request.method in {'POST', 'PATCH'}:
                     size = request.headers.getlist('content-length')
-                    if any(key in path.split('/') for key in ('files', 'images', 'workspace')):
+                    if upload and self.file_uploads:
+                        try:
+                            upload_content_length(request.headers)
+                        except ValueError as exc:
+                            status = 413 if isinstance(exc, FileTooLarge) else 411
+                            await PlainTextResponse(str(exc), status, headers=CONTROL_HEADERS)(scope, receive, send)
+                            return
+                    elif any(part in path.split('/') for part in ('files', 'images', 'workspace')):
                         await PlainTextResponse('Not available to guests', 403, headers=CONTROL_HEADERS)(scope, receive, send)
                         return
-                    if size and (len(size) != 1 or not size[0].isascii() or not size[0].isdecimal()
-                                 or len(size[0]) > 5 or int(size[0]) > GUEST_MAX_BODY):
-                        await PlainTextResponse('Guest request too large', 413, headers=CONTROL_HEADERS)(scope, receive, send)
-                        return
-                    if 'transfer-encoding' in request.headers or (not size and path != '/api/sessions'):
-                        await PlainTextResponse('Content-Length required', 411, headers=CONTROL_HEADERS)(scope, receive, send)
-                        return
+                    else:
+                        if size and (len(size) != 1 or not size[0].isascii() or not size[0].isdecimal()
+                                     or len(size[0]) > 5 or int(size[0]) > GUEST_MAX_BODY):
+                            await PlainTextResponse('Guest request too large', 413, headers=CONTROL_HEADERS)(scope, receive, send)
+                            return
+                        if 'transfer-encoding' in request.headers or (not size and path != '/api/sessions'):
+                            await PlainTextResponse('Content-Length required', 411, headers=CONTROL_HEADERS)(scope, receive, send)
+                            return
                 scope = {**scope, 'state': {**scope.get('state', {}), 'enterprise_guest': guest}}
+        def file_session_active():
+            # Called by the admission worker: avoid a lookup that mutates the gateway's dictionaries.
+            if session:
+                return self.sessions.get(key) is session and session.deadline > monotonic()
+            return guest is not None and guest.active()
+
+        if (upload or download) and (session or guest):
+            scope = {**scope, 'state': {**scope.get('state', {}), 'enterprise_file_session_active': file_session_active}}
+        if download and not self.local_navigation(request):
+            await PlainTextResponse('Cross-origin artifact download denied', 403, headers=CONTROL_HEADERS)(scope, receive, send)
+            return
         # Wrap send only; do not buffer SSE, uploads or downloads. Stop future SSE frames if this
         # exact browser session expires or is signed out; the backend independently checks allowlist status.
         stream = False
@@ -287,6 +314,10 @@ class OIDCIngress:
             async def forward(message):
                 nonlocal stream
                 if message['type'] == 'http.response.start':
+                    if download and message['status'] == 200 and not file_session_active():
+                        await PlainTextResponse('Sign-in required', 401, headers=CONTROL_HEADERS)(scope, receive, send)
+                        stream_scope.cancel()
+                        await anyio.lowlevel.checkpoint()
                     outgoing = message.get('headers', [])
                     stream = any(k.lower() == b'content-type' and v.startswith(b'text/event-stream') for k, v in outgoing)
                     if path == '/api' or path.startswith('/api/'):

@@ -10,7 +10,7 @@ from time import monotonic
 
 from ..core.cancellation import RunCancelled
 from ..tools.result import ToolResult
-from .attachments import MAX_FILE_BYTES
+from .artifacts import ArtifactTooLarge, MAX_FILE_BYTES, artifact_parts
 
 NAMESPACE = 'chat-ai-exec'
 RUNTIME = 'chat-ai-runsc'
@@ -22,7 +22,7 @@ RUNNER = ['python3', '-B', '-P', '-m', 'agent.enterprise.runner']
 CODE_FILES = ('agent/__init__.py', 'agent/core/__init__.py', 'agent/core/cancellation.py',
               'agent/tools/__init__.py', 'agent/tools/_pty_child.py', 'agent/tools/executor.py',
               'agent/tools/processes.py', 'agent/tools/result.py', 'agent/tools/spill.py', 'agent/tools/terminal.py',
-              'agent/enterprise/__init__.py', 'agent/enterprise/runner.py')
+              'agent/enterprise/__init__.py', 'agent/enterprise/artifacts.py', 'agent/enterprise/runner.py')
 
 
 class SandboxUnavailable(RuntimeError):
@@ -54,7 +54,7 @@ def pod(name, image):
         }]}}
 
 
-def exchange(argv, data, timeout, context=None):
+def exchange(argv, data, timeout, context=None, *, output_limit=LIMIT):
     """Bound pipe bytes/time even if the untrusted Pod produces garbage."""
     deadline = monotonic() + timeout
     output = bytearray()
@@ -88,9 +88,9 @@ def exchange(argv, data, timeout, context=None):
                             part = os.read(key.fd, 8192)
                             if not part:
                                 mux.unregister(key.fileobj)
-                            output.extend(part)
-                            if len(output) > LIMIT:
+                            if len(output) + len(part) > output_limit:
                                 raise SandboxUnavailable('sandbox reply exceeded its size limit')
+                            output.extend(part)
             if proc.wait(timeout=max(.1, deadline - monotonic())) != 0:
                 raise SandboxUnavailable('K3s sandbox command failed')
         finally:
@@ -113,9 +113,10 @@ class Sandbox:
         self.uid = None
         self.background_handles = {}
 
-    def _kubectl(self, *args, data=b'', timeout=8, context=None):
+    def _kubectl(self, *args, data=b'', timeout=8, context=None, output_limit=LIMIT):
         return exchange([self.settings.k3s, 'kubectl', '--kubeconfig', self.settings.kubeconfig,
-                         '-n', NAMESPACE, '--cache-dir=/tmp/chat-ai-kube-cache', *args], data, timeout, context)
+                         '-n', NAMESPACE, '--cache-dir=/tmp/chat-ai-kube-cache', *args], data, timeout, context,
+                        output_limit=output_limit)
 
     def _get(self):
         reply = self._kubectl('get', 'pod', self.name, '--ignore-not-found', '-o', 'json')
@@ -127,17 +128,35 @@ class Sandbox:
         if current and current['metadata']['uid'] == uid:
             self._kubectl('delete', 'pod', self.name, '--ignore-not-found', '--wait=false')
 
+    def _current(self):
+        data = self._get()
+        return (data and data['metadata']['uid'] == self.uid and not data['metadata'].get('deletionTimestamp')
+                and data.get('status', {}).get('phase') == 'Running'
+                and any(state.get('name') == 'runner' and state.get('ready') and state.get('restartCount') == 0
+                        for state in data['status'].get('containerStatuses', [])))
+
+    def retire_orphan(self):
+        """At Web startup, remove only the Pod belonging to this retired guest session."""
+        if not self.marker.is_file():
+            return
+        if current := self._get():
+            meta = current['metadata']
+            if (meta.get('name') != self.name or meta.get('namespace') != NAMESPACE
+                    or meta.get('labels', {}).get('app') != 'chat-ai-runner'
+                    or current.get('spec', {}).get('runtimeClassName') != RUNTIME):
+                raise SandboxUnavailable('Unexpected Pod identity during guest cleanup')
+            if not meta.get('deletionTimestamp'):
+                self._delete(meta['uid'])
+            if self._get():
+                raise SandboxUnavailable('Guest Pod is still terminating')
+
     def prepare(self):
         """Pin the first Pod UID for the entire lifetime; do not recreate on loss."""
         with self.lock:
             if self.closed or self.interrupted:
                 raise SandboxUnavailable('session sandbox was interrupted; start a new conversation')
             if self.uid is not None:
-                data = self._get()
-                if (not data or data['metadata']['uid'] != self.uid or data['metadata'].get('deletionTimestamp')
-                        or data['status'].get('phase') != 'Running'
-                        or not any(state.get('ready') and state.get('restartCount') == 0
-                                   for state in data['status'].get('containerStatuses', []))):
+                if not self._current():
                     self.interrupted = True
                     raise SandboxUnavailable('session sandbox was interrupted; start a new conversation')
                 return
@@ -220,6 +239,28 @@ finally:
             except (OSError, subprocess.TimeoutExpired) as exc:
                 raise SandboxUnavailable('attachment transfer failed') from exc
         return f'{WORKSPACE}/.uploads/{name}'
+
+    def export_artifact(self, path):
+        path = '/'.join(artifact_parts(path))
+        if not self.lock.acquire(blocking=False):
+            raise FileNotFoundError
+        try:
+            if not self.uid or self.closed or self.interrupted or not self._current():
+                raise FileNotFoundError
+            reply = self._kubectl('exec', self.name, '-c', 'runner', '--', *RUNNER, 'export-artifact', path,
+                                  timeout=15, output_limit=MAX_FILE_BYTES + 1)
+            # exec addresses Pods by name. Discard bytes if that name's UID changed during the read.
+            if not self._current():
+                raise FileNotFoundError
+        except (OSError, ValueError, KeyError, TypeError, SandboxUnavailable, subprocess.TimeoutExpired) as exc:
+            raise FileNotFoundError from exc
+        finally:
+            self.lock.release()
+        if reply == b'\x02':
+            raise ArtifactTooLarge
+        if not reply.startswith(b'\x00') or len(reply) > MAX_FILE_BYTES + 1:
+            raise FileNotFoundError
+        return reply[1:]
 
     def call(self, name, arguments, context):
         try:

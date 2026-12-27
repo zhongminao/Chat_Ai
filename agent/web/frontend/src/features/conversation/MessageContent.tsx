@@ -2,12 +2,12 @@ import { memo, useId, useState } from 'react';
 import { MarkdownContent } from './content/MarkdownContent';
 import { useStreamingText } from './content/useStreamingText';
 
-export const MessageContent = memo(function MessageContent({ content, role, sessionId, onExpand, streaming = false }: {
-  content: string; role: 'user' | 'assistant'; sessionId: string | null; streaming?: boolean; onExpand?: () => void;
+export const MessageContent = memo(function MessageContent({ content, role, sessionId, files, onExpand, streaming = false }: {
+  content: string; role: 'user' | 'assistant'; sessionId: string | null; files?: 'local' | 'pod' | 'none'; streaming?: boolean; onExpand?: () => void;
 }) {
   const shown = useStreamingText(content, role === 'assistant' && streaming);
   return role === 'assistant'
-    ? <MarkdownContent content={shown} sessionId={sessionId} />
+    ? <MarkdownContent content={shown} sessionId={sessionId} files={files} />
     : <UserMessageContent content={content} onExpand={onExpand} />;
 });
 

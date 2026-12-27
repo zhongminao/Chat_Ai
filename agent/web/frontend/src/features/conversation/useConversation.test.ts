@@ -176,6 +176,20 @@ describe('optimistic sends', () => {
     expect(render('two').outbox).toEqual([a, b]);
   });
 
+  it('keeps an ACK without a journal confirmation optimistic only until the outbox retry window expires', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(api.send).mockResolvedValueOnce({ accepted: true });
+      render('two').send('new message', [], []);
+      await Promise.resolve();
+      expect(render('two').outbox[0]).toMatchObject({ retry: false });
+      vi.advanceTimersByTime(14_999);
+      expect(render('two').outbox[0]).toMatchObject({ retry: false });
+      vi.advanceTimersByTime(1);
+      expect(render('two').outbox[0]).toMatchObject({ retry: true });
+    } finally { vi.useRealTimers(); }
+  });
+
   it('merges a turn event arriving before the lost HTTP reply without marking it failed', async () => {
     let fail!: (e: Error) => void;
     vi.mocked(api.send).mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
