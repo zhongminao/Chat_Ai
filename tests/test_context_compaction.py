@@ -143,8 +143,8 @@ class CompactionPolicyTests(unittest.TestCase):
             path = Path(directory) / "config.yaml"
             main = Path(directory) / 'main_agent.md'
             child = Path(directory) / 'child_agent.md'
-            main.write_text('main', encoding='utf-8')
-            child.write_text('child', encoding='utf-8')
+            main.write_text('main\n\n{{memory}}\n\n{{workspace}}', encoding='utf-8')
+            child.write_text('child\n\n{{memory}}\n\n{{workspace}}', encoding='utf-8')
             for context in [
                 {"enabled": "yes"}, {"trigger_tokens": 0},
                 {"trigger_tokens": True},
@@ -162,8 +162,14 @@ class CompactionRuntimeTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
-        self.config = replace(load(), approval_mode="full_access", storage_dir=root, mcp={},
-            context={**load().context, "enabled": True, "trigger_tokens": 100})
+        self.template = root / 'system.md'
+        self.memory = root / 'memory.md'
+        self.template.write_text('old rules\n\n{{memory}}\n\nWorkspace: {{workspace}}')
+        self.memory.write_text('old memory')
+        config = load()
+        self.config = replace(config, approval_mode="full_access", storage_dir=root, mcp={},
+            system_prompt_file=self.template, memory_prompt_file=self.memory,
+            context={**config.context, "enabled": True, "trigger_tokens": 100})
         self.registry = SessionRegistry(self.config)
         self.binding = patch("agent.model.catalog.ModelCatalog.get_binding", return_value=(object(), object()))
         self.binding.start()
@@ -197,6 +203,72 @@ class CompactionRuntimeTests(unittest.TestCase):
                          if event["type"] == "context.measured")
             self.assertEqual({key: event[key] for key in ("usedTokens", "limitTokens", "estimated")},
                              {"usedTokens": 42, "limitTokens": 100, "estimated": method != "llama_cpp"})
+
+    def test_prompt_files_are_reread_only_after_summary_and_adopted_with_the_checkpoint(self):
+        initial = self.agent.state['messages'][0]
+        self.template.write_text('new rules\n\n{{memory}}\n\nWorkspace: {{workspace}}')
+        self.memory.write_text('new memory')
+        with patch("agent.workflows.turn.nodes.count_request_tokens", return_value=42), \
+             patch("agent.workflows.turn.nodes.summarize_context") as summarize, \
+             patch("agent.workflows.turn.nodes.stream", return_value=iter([ModelChunk(content='ok')])) as stream:
+            self.runtime.enqueue('normal turn')
+            self.registry.wait()
+        summarize.assert_not_called()
+        self.assertEqual(stream.call_args.args[2][0], initial)
+
+        def summary(*args, **kwargs):
+            self.assertEqual(args[3]['system'], [initial])
+            return 'short summary'
+
+        with patch("agent.workflows.turn.nodes.count_request_tokens", side_effect=[150, 50]) as counter, \
+             patch("agent.workflows.turn.nodes.summarize_context", side_effect=summary), \
+             patch("agent.workflows.turn.nodes.stream", return_value=iter([ModelChunk(content='ok')])) as stream:
+            self.runtime.enqueue('compact turn')
+            self.registry.wait()
+        checkpoint = next(e for e in self.runtime.session.events.read() if e['type'] == 'context.compacted')
+        updated = checkpoint['messages'][0]
+        self.assertIn('new rules\n\n## 固定记忆\nnew memory', updated['content'])
+        self.assertEqual(counter.call_args.args[1][0], updated)
+        self.assertEqual(stream.call_args.args[2][0], updated)
+
+    def test_prompt_update_is_not_read_on_summary_failure_or_installed_on_checkpoint_failure(self):
+        initial = self.agent.state['messages'][0]
+        self.memory.write_text('replacement memory')
+        event_log = self.runtime.session.events
+        append = event_log.append
+
+        def fail_checkpoint(kind, **fields):
+            if kind == 'context.compacted':
+                self.assertIn('replacement memory', fields['messages'][0]['content'])
+                raise OSError('synthetic checkpoint failure')
+            return append(kind, **fields)
+
+        for summary_failed in (True, False):
+            with self.subTest(summary_failed=summary_failed), \
+                 patch.object(self.agent, 'refresh_system', wraps=self.agent.refresh_system) as refresh, \
+                 patch.object(event_log, 'append', side_effect=fail_checkpoint), \
+                 patch('agent.workflows.turn.nodes.count_request_tokens', side_effect=[150, 50]), \
+                 patch('agent.workflows.turn.nodes.summarize_context', return_value='summary',
+                       side_effect=ValueError('bad summary') if summary_failed else None):
+                self.runtime.enqueue('try to compact')
+                self.registry.wait()
+                self.assertEqual(refresh.call_count, int(not summary_failed))
+                self.assertEqual(self.agent.state['messages'][0], initial)
+        self.assertNotIn('context.compacted', [e['type'] for e in event_log.read()])
+
+    def test_invalid_or_too_large_update_still_compacts_with_old_prompt(self):
+        initial = self.agent.state['messages'][0]
+        for memory, counts in (('x' * 1025, [150, 50]), ('valid new memory', [150, 170, 50])):
+            self.memory.write_text(memory)
+            with self.subTest(memory_len=len(memory)), \
+                 patch("agent.workflows.turn.nodes.count_request_tokens", side_effect=counts), \
+                 patch("agent.workflows.turn.nodes.summarize_context", return_value='summary'), \
+                 patch("agent.workflows.turn.nodes.stream", return_value=iter([ModelChunk(content='ok')])) as stream:
+                self.runtime.enqueue('compact without updating')
+                self.registry.wait()
+                self.assertEqual(stream.call_args.args[2][0], initial)
+        self.assertEqual([e['messages'][0] for e in self.runtime.session.events.read() if e['type'] == 'context.compacted'],
+                         [initial, initial])
 
     def test_user_boundary_commits_before_request_and_factory_restores(self):
         def model(*args, **kwargs):

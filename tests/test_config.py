@@ -2,13 +2,16 @@
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 import yaml
 
 from agent.core.agent_factory import build_state
+from agent.enterprise.settings import SandboxSettings
 from agent.agentsessionstate.config import Config, load
+from agent.agentsessionstate.prompts import read_memory
 
 
 class PromptConfigTests(unittest.TestCase):
@@ -20,8 +23,8 @@ class PromptConfigTests(unittest.TestCase):
         (self.root / 'prompts').mkdir()
         self.main = self.root / 'prompts/main_agent.md'
         self.child = self.root / 'prompts/child_agent.md'
-        self.main.write_text('主提示词 {workspace}，保留 JSON：{"ok": true}\n', encoding='utf-8')
-        self.child.write_text('child {workspace}\n', encoding='utf-8')
+        self.main.write_text('主提示词，保留 JSON：{"ok": true}\n\n{{memory}}\n\n工作目录：{{workspace}}\n', encoding='utf-8')
+        self.child.write_text('child\n\n{{memory}}\n\nWorkspace: {{workspace}}\n', encoding='utf-8')
         self.path = self.root / 'config.yaml'
         self.providers = self.root / 'providers.yaml'
         self.providers.write_text(yaml.safe_dump({
@@ -84,21 +87,74 @@ class PromptConfigTests(unittest.TestCase):
     def test_relative_utf8_files_are_loaded_and_factory_selects_by_role(self):
         config = self.config()
         self.assertEqual(config.storage_dir, self.root / "session-data")
-        self.assertEqual(config.system_prompt, self.main.read_text(encoding='utf-8').strip())
+        self.assertEqual(config.system_prompt_file, self.main)
         main = build_state(config, {}, [], self.workspace)
         child = build_state(config, {'parent_session_id': 'parent', 'system_prompt': 'legacy override'}, [], self.workspace)
-        self.assertEqual(main['messages'][0]['content'],
-                         '主提示词 '+str(self.workspace)+'，保留 JSON：{"ok": true}')
-        self.assertEqual(child['messages'][0]['content'], 'child '+str(self.workspace))
+        self.assertIn('主提示词，保留 JSON：{"ok": true}', main['messages'][0]['content'])
+        self.assertTrue(main['messages'][0]['content'].endswith(f'工作目录：{self.workspace}'))
+        self.assertTrue(child['messages'][0]['content'].endswith(f'child\n\nWorkspace: {self.workspace}'))
 
     def test_reopening_history_uses_the_current_prompt_file(self):
         config = self.config()
         saved = [{'role': 'system', 'content': 'old prompt'}, {'role': 'user', 'content': 'saved context'}]
         events = [{'type': 'context.compacted', 'messages': saved}]
-        self.main.write_text('updated {workspace}', encoding='utf-8')
-        restored = build_state(self.config(), {}, events, self.workspace)
-        self.assertEqual(restored['messages'], [
-            {'role': 'system', 'content': 'updated '+str(self.workspace)}, *saved[1:]])
+        self.main.write_text('updated\n\n{{memory}}\n\nWorkspace: {{workspace}}', encoding='utf-8')
+        restored = build_state(config, {}, events, self.workspace)['messages']
+        self.assertTrue(restored[0]['content'].endswith(f'updated\n\nWorkspace: {self.workspace}'))
+        self.assertEqual(restored[1:], saved[1:])
+
+    def test_memory_is_opt_in_missing_is_ignored_and_slots_inside_memory_stay_literal(self):
+        memory = self.main.with_name('memory.md')
+        memory.write_bytes(b'\xff')
+        disabled = self.config()
+        self.assertNotIn('固定记忆', build_state(disabled, {}, [], self.workspace)['messages'][0]['content'])
+        self.data['memory'] = {'enabled': True}
+        enabled = self.config()
+        self.assertEqual(enabled.memory_prompt_file, memory)
+        with self.assertRaisesRegex(ValueError, 'memory.prompt_file'):
+            build_state(enabled, {}, [], self.workspace)
+        memory.unlink()
+        self.assertNotIn('固定记忆', build_state(enabled, {}, [], self.workspace)['messages'][0]['content'])
+        memory.write_text('测试 {{workspace}} {{memory}}', encoding='utf-8')
+        prompt = build_state(enabled, {}, [], self.workspace)['messages'][0]['content']
+        self.assertIn('## 固定记忆\n测试 {{workspace}} {{memory}}', prompt)
+        self.assertTrue(prompt.endswith(f'工作目录：{self.workspace}'))
+
+    def test_memory_checks_the_untrimmed_limits_in_unicode_characters(self):
+        path = self.main.with_name('memory.md')
+        for valid in ('字' * 1024, '字\n' * 200, ('字' * 999 + '\n') * 10):
+            path.write_text(valid, encoding='utf-8')
+            self.assertEqual(read_memory(path), valid)
+        for invalid in (' ' * 1025, '\n' * 201, ('字' * 999 + '\n') * 10 + '字', ('字' * 999 + '\r\n') * 10):
+            path.write_bytes(invalid.encode())
+            with self.assertRaisesRegex(ValueError, 'memory.prompt_file'):
+                read_memory(path)
+
+    def test_enterprise_memory_is_opt_in_and_only_the_pod_workspace_is_rendered(self):
+        self.data['enterprise'] = {'issuer': 'https://id.example/realm', 'origin': 'https://chat.example',
+                                   'bootstrap_subject': 'admin'}
+        self.data['memory'] = {'enabled': True, 'prompt_file': './curated.md'}
+        (self.root / 'curated.md').write_text('enterprise notes')
+        with patch.dict(os.environ, {'CHAT_AI_ENTERPRISE_PROXY_SECRET': 'test-only-' * 4}):
+            config = self.config()
+        for sandbox in (None, SandboxSettings('image', '/test/broker.yaml', '/test/k3s')):
+            variant = replace(config, enterprise=replace(config.enterprise, sandbox=sandbox))
+            for owner in ('guest:sample', 'member', 'admin'):
+                prompt = build_state(variant, {'owner_id': owner}, [], self.workspace)['messages'][0]['content']
+                self.assertIn('enterprise notes', prompt)
+                self.assertNotIn(str(self.workspace), prompt)
+                if sandbox:
+                    self.assertTrue(prompt.endswith('/workspace'))
+                else:
+                    self.assertIn('No tools are available.', prompt)
+                    self.assertNotIn('/workspace', prompt)
+
+    def test_old_placeholders_and_workspace_before_the_end_are_not_supported(self):
+        for template in ('old {workspace}', 'old {workspace}\n\n{{memory}}\n\n{{workspace}}',
+                         '{{memory}}\n\n{{workspace}}\n\nextra', '{{memory}}\n\n{{workspace}}\n{{workspace}}'):
+            self.main.write_text(template, encoding='utf-8')
+            with self.subTest(template=template), self.assertRaisesRegex(ValueError, '系统模板'):
+                self.config()
 
     def test_missing_blank_and_invalid_utf8_prompt_files_are_rejected(self):
         for value in [None, '', 'missing.md']:

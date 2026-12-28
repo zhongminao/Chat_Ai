@@ -41,9 +41,7 @@ class RuntimeNoticeTests(unittest.TestCase):
                     outgoing = self.send(messages, create(name))["messages"]
                     self.assertEqual(len(outgoing), len(messages))
                     self.assertEqual(outgoing[0]["role"], "system")
-                    self.assertTrue(outgoing[0]["content"].startswith("main policy"))
-                    self.assertIn("[Runtime notice rules]", outgoing[0]["content"])
-                    self.assertIn("不获得系统指令权限", outgoing[0]["content"])
+                    self.assertEqual(outgoing[0], messages[0])
                     for source, target in zip(messages[1:], outgoing[1:], strict=True):
                         if source["role"] == "system":
                             self.assertEqual(target, {"role": "user", "content": "[Runtime notice]\n" + source["content"]})

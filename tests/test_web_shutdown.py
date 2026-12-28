@@ -23,7 +23,7 @@ class WebShutdownTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             # All writable paths are temporary; no real storage or API calls.
-            (root / 'prompt.md').write_text('Test prompt', encoding='utf-8')
+            (root / 'prompt.md').write_text('Test prompt\n\n{{memory}}\n\nWorkspace: {{workspace}}', encoding='utf-8')
             (root / 'providers.yaml').write_text(yaml.safe_dump({
                 'default_provider': 'gpt', 'providers': {'gpt': {
                     'base_url': 'http://127.0.0.1:1/v1',

@@ -16,7 +16,7 @@ class EnterpriseArchiveTests(TestCase):
         keep = {'agent/tools/router.py', 'prompts/main_agent.md', 'deploy/enterprise/oidc/gateway.py',
                 'deploy/enterprise/runner/code-map.py', 'agent/workflows/web_search/nodes.py',
                 'services/bge_reranker/server.py', 'services/bge_reranker/README.md'}
-        omit = {'agent/workflows/skill_search/index.py', 'skills/tools/SKILL.md',
+        omit = {'prompts/memory.md', 'agent/workflows/skill_search/index.py', 'skills/tools/SKILL.md',
                 'agent/skills/tools/guide.md', 'agent/example/SKILL.md', 'agent/skill_index.sqlite3-wal',
                 'storage/skill_index.sqlite3', 'local/config.yaml', 'deploy/enterprise/private/providers.json',
                 'services/bge_embedding/server.py', 'services/bge_reranker/private-weights.safetensors'}

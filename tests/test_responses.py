@@ -103,7 +103,7 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(options["tools"], [{"type": "function", **FUNCTION, "strict": False}])
         items = options["input"]
         self.assertEqual(items[0]["role"], "system")
-        self.assertIn("Runtime notice rules", items[0]["content"])
+        self.assertEqual(items[0]["content"], messages[0]["content"])
         self.assertEqual(items[1]["content"][0], {"type": "input_text", "text": "Look at ./clip.mp4."})
         self.assertEqual(items[1]["content"][2], {"type": "input_image", "detail": "auto",
                                                   "image_url": "data:image/png;base64,photo"})

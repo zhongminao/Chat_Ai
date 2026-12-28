@@ -40,10 +40,12 @@ def export(config, site, variant):
                     current_time="2000-01-01T00:00:00+08:00",
                 )["messages"]
                 messages, tools = agent.model_request_inputs(messages)
-                notice = {"role": "system", "content": f"[Runtime workspace] {agent.workspace}"}
-                if messages[1] != notice or str(agent.workspace) in messages[0]["content"]:
-                    raise ValueError(f"{role}: expected stable workspace separation")
-                messages[1] = {**notice, "content": f"[Runtime workspace] /synthetic/chat-ai/{site}/{role}/{variant}/workspace"}
+                system = messages[0]["content"]
+                prefix, match, tail = system.rpartition(str(agent.workspace))
+                if not match or tail or match in prefix:
+                    raise ValueError(f"{role}: expected a single workspace path at the end of the system prompt")
+                messages = [{**messages[0], "content": prefix + f"/synthetic/chat-ai/{site}/{role}/{variant}/workspace"},
+                            *messages[1:]]
                 provider = create(target.provider, target.thinking, model=target.name,
                                   reasoning_effort=target.reasoning_effort)
                 body = build_request_options(target.name, messages, tools, provider,

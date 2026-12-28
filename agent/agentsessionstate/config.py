@@ -3,6 +3,7 @@ import yaml
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .prompts import read_template
 from ..enterprise.settings import EnterpriseSettings, load_enterprise
 from ..model.catalog import ModelCatalog
 from ..tools.approval import MODES
@@ -21,8 +22,9 @@ class Config:
     spill: dict[str, int | bool | str]
     mcp: dict[str, dict]
     max_rounds: int
-    system_prompt: str
-    child_system_prompt: str
+    system_prompt_file: Path
+    child_system_prompt_file: Path
+    memory_prompt_file: Path | None = None
     context: dict = field(default_factory=dict)
     approval_mode: str = "audit"
     read_file: dict[str, int] = field(default_factory=dict)
@@ -43,19 +45,22 @@ def load(path: Path | None = None) -> Config:
     if type(max_rounds) is not int or max_rounds < 1:
         raise ValueError("config.yaml: max_rounds 必须是正整数")
     prompts = {}
-    for name in ("system_prompt", "child_system_prompt"):
-        key = f"{name}_file"
+    for key in ("system_prompt_file", "child_system_prompt_file"):
         value = data.get(key)
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"config.yaml: {key} 必须是非空文件路径")
-        prompt_path = _path(root, value.strip())
-        try:
-            content = prompt_path.read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeError) as exc:
-            raise ValueError(f"config.yaml: {key} 无法读取 {prompt_path}: {exc}") from exc
-        if not content:
-            raise ValueError(f"config.yaml: {key} 文件内容不能为空：{prompt_path}")
-        prompts[name] = content
+        prompts[key] = _path(root, value.strip())
+        read_template(prompts[key], key)
+
+    memory = data.get("memory", {})
+    if not isinstance(memory, dict) or type(memory.get("enabled", False)) is not bool:
+        raise ValueError("config.yaml: memory 必须是映射，memory.enabled 必须是布尔值")
+    memory_path = None
+    if memory.get("enabled"):
+        value = memory.get("prompt_file", str(prompts["system_prompt_file"].with_name("memory.md")))
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("config.yaml: memory.prompt_file 必须是非空文件路径")
+        memory_path = _path(root, value.strip())
 
     providers_file = _path(
         root,
@@ -139,5 +144,6 @@ def load(path: Path | None = None) -> Config:
         max_rounds=max_rounds,
         context=context,
         approval_mode=approval_mode,
+        memory_prompt_file=memory_path,
         **prompts,
     )

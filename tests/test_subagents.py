@@ -214,18 +214,21 @@ class SubagentTests(unittest.TestCase):
         self.assertEqual(restored.items, {}, 'reading the monitor must not start sessions or models')
 
     def test_configured_child_role_retry_and_history_without_false_completion(self):
-        self.registry.config = replace(self.config, system_prompt='main {workspace}',
-                                       child_system_prompt='child instructions {workspace}')
+        main = self.config.storage_dir / 'main.md'
+        child_file = self.config.storage_dir / 'child.md'
+        main.write_text('main policy\n\n{{memory}}\n\nWorkspace: {{workspace}}')
+        child_file.write_text('child instructions\n\n{{memory}}\n\nWorkspace: {{workspace}}')
+        self.registry.config = replace(self.config, system_prompt_file=main, child_system_prompt_file=child_file)
         parent = self.registry.create()
         self.assertEqual(parent.state['role'], 'main')
-        self.assertTrue(parent.state['messages'][0]['content'].startswith('main '))
+        self.assertIn('main policy', parent.state['messages'][0]['content'])
         self.assertIn('delegate', [s['function']['name'] for s in parent.agent.tools.schemas])
         child = self.registry.create(parent_session_id=parent.session.id, system_prompt='legacy override')
         observed = []
 
         def stream(client, model, messages, schemas, **kwargs):
             observed.append(list(messages))
-            self.assertEqual(messages[0]['content'], f'child instructions {child.session.workspace}')
+            self.assertTrue(messages[0]['content'].endswith(f'child instructions\n\nWorkspace: {child.session.workspace}'))
             self.assertNotIn('delegate', [s['function']['name'] for s in schemas])
             self.assertIn('watch', [s['function']['name'] for s in schemas])
             if len(observed) == 1:

@@ -99,10 +99,15 @@ python -m agent.cli.main "描述图片" --image /path/to/image.png
 | `providers_file` | 模型目录，默认 `agent/model/providers/providers.yaml` |
 | `max_rounds` | 每次用户请求或子任务的模型调用轮数上限 |
 | `system_prompt_file`、`child_system_prompt_file` | `prompts/main_agent.md`、`prompts/child_agent.md` |
+| `memory` | 可选的本地固定记忆，默认关闭；不依赖 Skill 检索 |
 | `approval.mode` | 新主会话默认 `audit` 或 `full_access` |
 | `context` | 自动整理开关、触发阈值和 `prompts/context_compaction.md` |
 | `spill` | 长工具输出的行数/行长和总字符预算、目录；`max_inline_chars` 默认 20000，`max_preview_chars` 默认 24000；目录必须位于工作区内 |
 | `mcp` | MCP 服务别名到配置的映射，每项包含 `url`；`web.search.context_chars` 控制网页搜索每个命中前后摘录的字符数，默认 200，不传给远端服务 |
+
+系统提示词使用 `{{memory}}` 和末尾唯一的 `{{workspace}}` 占位；本地和 API 模型同布局，时间仍在每个新回合追加。`memory.enabled: true` 后，默认读取主提示词旁的 `memory.md`，也可用相对配置文件的 `memory.prompt_file` 指定。缺失或空白时省略；文件为 UTF-8，最多 200 行、每行 1024 字符、总计 10000 字符（含换行）。默认文件不纳入 Git 或企业制品；自定义文件也应留在实例配置目录，不提交。企业实例需单独审核内容，开启后对该实例的账号可见于模型请求，勿填宿主机专属信息或凭据。记忆内容不参与占位解析，可能随上下文检查点保存在私有会话日志中。
+
+会话首次组装上下文时固定系统提示词；此后只有自动整理拿到有效摘要，并成功持久化比原上下文更小的结果时才采用重新读取的模板和记忆。文件非法时保留旧提示词，仍可整理历史。配置开关在服务加载实例配置时读取；重启后按当前文件恢复，不承诺保留重启前的系统提示词。
 
 `context.trigger_tokens` 只决定何时尝试整理，不限制模型输入。整理有缩减就采用结果，即使仍高于触发阈值；没有可整理的内容或没有缩减时，用原上下文继续请求。模型的实际上下文限制由模型服务执行。旧历史只在整理请求中使用；整理成功后，正常请求使用摘要、保留的近期消息及之后的新消息，网页仍可查看完整历史。
 

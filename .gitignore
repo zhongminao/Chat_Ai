@@ -41,6 +41,7 @@ htmlcov/
 
 # Instance settings. Commit examples, never populated copies.
 /config.yaml
+/prompts/memory.md
 /agent/model/providers/providers.yaml
 /services/model_gateway/config.yaml
 /deploy/enterprise/private/

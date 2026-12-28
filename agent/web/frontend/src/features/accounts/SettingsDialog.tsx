@@ -3,6 +3,7 @@ import type { EnterpriseIdentity } from '../../api/types';
 import { Icon, type IconName } from '../../ui/Icon';
 import { AccountsPanel } from './AccountsPanel';
 import { roleLabel, SIGN_IN, SIGN_OUT } from './accountLabels';
+import { guestAvatar } from './guestAvatar';
 import './accounts.css';
 
 const sections = [
@@ -24,10 +25,14 @@ export function SettingsDialog({ account, archiveCount, renderArchive }: {
   const [section, setSection] = useState<Section | null>(null);
   const close = () => dialog.current?.close();
   const current = sections.find(item => item.id === section);
+  const avatar = account?.role === 'guest' ? guestAvatar(account.id) : undefined;
   return <div className="settings-footer">
     <button className="settings-trigger" type="button" aria-haspopup="dialog" onClick={() => {
       dialog.current?.showModal(); setSection('account');
-    }}><Icon name="settings" />账户信息与设置</button>
+    }}>
+      {avatar ? <img className="guest-avatar" src={avatar} alt="" width={24} height={24} /> : <Icon name="settings" />}
+      账户信息与设置
+    </button>
     <dialog className="account-dialog" ref={dialog} aria-labelledby={titleId} onClose={() => setSection(null)}
       onClick={event => {
         if (event.target !== event.currentTarget) return;
@@ -47,10 +52,15 @@ export function SettingsDialog({ account, archiveCount, renderArchive }: {
               {item.id === 'archive' && <span className="archive-count">{archiveCount}</span>}
             </button>)}
         </nav>
-        <section className="settings-content" ref={content} aria-labelledby={`${titleId}-section`}>
-          <h3 id={`${titleId}-section`}>{current.label}</h3>
+        <section className="settings-content" ref={content} aria-label={current.label}>
           {section === 'account' && (account ? <div className="settings-identity">
-            <div><strong>{account.name}</strong><div className="account-role">{roleLabel[account.role]}</div></div>
+            <div className="settings-profile">
+              {avatar && <img className="guest-avatar" src={avatar} alt="" width={48} height={48} />}
+              <div>
+                <strong>{account.name}</strong>
+                <div className="account-role">{avatar ? '临时访问' : roleLabel[account.role]}</div>
+              </div>
+            </div>
             {account.role !== 'guest' && <a className="account-button" href={SIGN_OUT}>退出登录</a>}
           </div> : <p className="account-role">本地模式，无需登录。</p>)}
           {section === 'archive' && renderArchive(close)}

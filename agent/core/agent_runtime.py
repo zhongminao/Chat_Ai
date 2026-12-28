@@ -7,7 +7,7 @@ from ..agentsessionstate import message_updates, transitions
 from ..agentsessionstate.input import UserInput, normalize_input
 from ..agentsessionstate.state import AgentState, StateUpdate
 from ..model.catalog import ModelCatalog
-from ..model.qwen4_prefix import prepare_agent_request
+from ..model.qwen4_prefix import request_tools
 from ..storage.event_log import EventLog
 from ..storage.images import ImageStore
 from ..storage.files import FileStore
@@ -34,7 +34,7 @@ class AgentRuntime:
         *,
         output: Callable[[str], None],
         tools: ToolRouter,
-        system_template: str,
+        refresh_system: Callable[[], dict],
         on_submit: Callable[[str, str], str],
         control: ExecutionControl,
         context_config: dict,
@@ -54,7 +54,7 @@ class AgentRuntime:
         self.begin_submit = begin_submit
         self.release_submit = release_submit
         self.tools = tools
-        self.system_template = system_template
+        self.refresh_system = refresh_system
         self.on_submit = on_submit
         if allow_submit:
             self.tools.submit = self._submit
@@ -69,8 +69,7 @@ class AgentRuntime:
         self.output = output
 
     def model_request_inputs(self, messages):
-        return prepare_agent_request(self.state["model"], messages, self.tools.schemas,
-                                     template=self.system_template, workspace=self.tool_workspace)
+        return messages, request_tools(self.state["model"], self.tools.schemas)
 
     def close(self) -> None:
         self.tools.processes.close()

@@ -1,6 +1,7 @@
 """Side effects at the boundaries of a single Agent turn."""
 from __future__ import annotations
 
+import logging
 import uuid
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
@@ -30,6 +31,9 @@ from ...tools.spill import spill_tool_output
 
 if TYPE_CHECKING:
     from ...core.agent_runtime import AgentRuntime
+
+
+logger = logging.getLogger(__name__)
 
 
 class TurnState(TypedDict):
@@ -452,7 +456,22 @@ def _compact(agent: AgentRuntime, client, provider, vision: bool, context: Execu
             summary = summarize_context(client, model["name"], provider, selected, config, context,
                                         protocol=agent.catalog.protocol(model))
             update = context_compaction.build_update(selected, summary)
-            after = measure(update["messages"])
+            messages = update["messages"]
+            context.cancellation.raise_if_cancelled()
+            try:
+                fresh_system = agent.refresh_system()
+            except ValueError as exc:
+                logger.warning("提示词更新未采用，仍使用当前会话的版本：%s", exc)
+                fresh_system = messages[0]
+            if fresh_system != messages[0]:
+                revised = [fresh_system, *messages[1:]]
+                after = measure(revised)
+                if after < before:
+                    update["messages"] = revised
+                else:
+                    after = measure(messages)
+            else:
+                after = measure(messages)
             context.cancellation.raise_if_cancelled()
             if after < before:
                 # Persist the replacement before using it, even if still above the trigger.

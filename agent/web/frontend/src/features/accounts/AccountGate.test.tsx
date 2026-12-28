@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountGate } from './AccountGate';
 import { SettingsDialog } from './SettingsDialog';
+import { guestAvatar } from './guestAvatar';
 import type { AccountIdentity } from '../../api/types';
 
 vi.mock('./AccountsPanel', () => ({ AccountsPanel: ({ selfId }: { selfId: string }) => <p>管理列表：{selfId}</p> }));
@@ -53,6 +54,7 @@ describe('account gate and settings', () => {
     const html = render({ mode: 'local' });
     expect(html).toContain('账户信息与设置');
     expect(html).toContain('aria-haspopup="dialog"');
+    expect(html).not.toContain('guest-avatar');
     expect(html).toContain('<dialog');
     expect(html).not.toMatch(/本地模式|设置分类|归档内容|退出登录/);
   });
@@ -72,6 +74,7 @@ describe('account gate and settings', () => {
     expect(html).toContain('成员');
     expect(html).toContain('href="/oauth2/sign_out?rd=%2F"');
     expect(html).not.toContain('账号管理');
+    expect(html).not.toContain('guest-avatar');
   });
 
   it('shows archive contents only when visiting the archive section', () => {
@@ -86,6 +89,11 @@ describe('account gate and settings', () => {
     state.section = 'account';
     const identity = render();
     expect(identity).toContain('<strong>游客</strong>');
+    expect(identity).toContain('临时访问');
+    expect(identity).not.toContain('<h3');
+    expect(identity).toContain(`class="guest-avatar" src="${guestAvatar(guest.id)}" alt="" width="24" height="24"`);
+    expect(identity).toContain(`class="guest-avatar" src="${guestAvatar(guest.id)}" alt="" width="48" height="48"`);
+    expect(render({ ...guest, id: 'guest-2' })).not.toContain(`src="${guestAvatar(guest.id)}"`);
     expect(identity).toContain('账号管理');
     expect(identity).not.toMatch(/退出登录|\/oauth2\/(start|sign_out)|管理列表/);
     state.section = 'management';

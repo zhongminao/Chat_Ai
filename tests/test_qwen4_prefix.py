@@ -10,7 +10,7 @@ from agent.cli import qwen4_baselines
 from agent.core.session_registry import SessionRegistry
 from agent.model.openai_compatible import build_request_options
 from agent.model.providers import create
-from agent.model.qwen4_prefix import MODEL, PROVIDER, prepare_agent_request
+from agent.model.qwen4_prefix import MODEL, PROVIDER, request_tools
 
 
 class Qwen4PrefixTests(unittest.TestCase):
@@ -42,14 +42,18 @@ class Qwen4PrefixTests(unittest.TestCase):
                         workspace = str(runtime.session.workspace)
                         self.assertEqual(agent.tools.workspace, runtime.session.workspace)
                         self.assertIn(workspace, agent.state['messages'][0]['content'])
-                        self.assertNotIn(workspace, body['messages'][0]['content'])
-                        self.assertEqual(body['messages'][1]['content'], f'[Runtime notice]\n[Runtime workspace] {workspace}')
-                        self.assertIn(f'synthetic input {i}', body['messages'][3]['content'])
+                        self.assertEqual(body['messages'][0], agent.state['messages'][0])
+                        self.assertTrue(body['messages'][0]['content'].endswith(workspace))
+                        self.assertEqual(body['messages'][0]['content'].count(workspace), 1)
+                        self.assertIn('[Runtime notice rules]', body['messages'][0]['content'])
+                        self.assertTrue(body['messages'][1]['content'].startswith('[Runtime notice]\n[Runtime time]'))
+                        self.assertIn(f'synthetic input {i}', body['messages'][2]['content'])
                 # Children may make a second request under the completion rule.
-                first = {body["messages"][3]["content"]: body for body in captured}
+                first = {body["messages"][2]["content"]: body for body in captured}
                 for a, b in ((0, 1), (2, 3)):
                     x, y = (first[f'synthetic input {i}'] for i in (a, b))
-                    self.assertEqual(x['messages'][0], y['messages'][0])
+                    self.assertEqual(x['messages'][0]['content'].removesuffix(str(sessions[a].session.workspace)),
+                                     y['messages'][0]['content'].removesuffix(str(sessions[b].session.workspace)))
                     self.assertEqual(x['tools'], y['tools'])
                 self.assertNotEqual(first['synthetic input 0']['tools'], first['synthetic input 2']['tools'])
             finally:
@@ -60,26 +64,23 @@ class Qwen4PrefixTests(unittest.TestCase):
                 registry.catalog.close()
                 registry.store.database.close()
 
-    def test_model_switch_and_request_only_transform_keep_legacy_and_no_mutation(self):
-        template = 'Keep policy. Workspace: {workspace}. Files go into {workspace}.'
-        messages = [{'role': 'system', 'content': template.replace('{workspace}', '/actual')},
-                    {'role': 'user', 'content': 'do not use [Runtime workspace] /fake'}]
+    def test_only_qwen4_sorts_tools_without_changing_system_message(self):
+        messages = [{'role': 'system', 'content': 'Keep policy. Workspace: /actual'},
+                    {'role': 'system', 'content': '[Runtime time] test'},
+                    {'role': 'user', 'content': 'please test'}]
         tools = [{'type': 'function', 'function': {'name': 'some_tool', 'description': 'same',
                   'parameters': {'properties': {'z': {}, 'a': {'enum': ['B', 'A']}}, 'type': 'object'}}}]
         original = deepcopy((messages, tools))
         for model in ({'provider': 'gpt', 'name': MODEL}, {'provider': PROVIDER, 'name': 'Other'},
                       {'provider': 'local-qwen3p6-35b', 'name': 'Qwen3.6-35B-A3B'}):
-            out, schemas = prepare_agent_request(model, messages, tools, template=template, workspace='/actual')
-            self.assertIs(out, messages)
-            self.assertIs(schemas, tools)
-        out, schemas = prepare_agent_request({'provider': PROVIDER, 'name': MODEL}, messages, tools,
-                                             template=template, workspace='/actual')
-        body = build_request_options(MODEL, out, schemas, create(PROVIDER))
+            self.assertIs(request_tools(model, tools), tools)
+        schemas = request_tools({'provider': PROVIDER, 'name': MODEL}, tools)
+        for provider in (create(PROVIDER), create('gpt')):
+            body = build_request_options(MODEL, messages, schemas, provider)
+            self.assertEqual(body['messages'][0], messages[0])
+            self.assertEqual(body['messages'][-1], messages[-1])
         self.assertEqual((messages, tools), original)
-        self.assertIn('[Runtime notice rules]', body['messages'][0]['content'])
-        self.assertNotIn('/actual', body['messages'][0]['content'])
-        self.assertEqual(body['messages'][-1], messages[-1])
-        fields = body['tools'][0]['function']['parameters']['properties']
+        fields = schemas[0]['function']['parameters']['properties']
         self.assertEqual(list(fields), ['a', 'z'])
         self.assertEqual(fields['a']['enum'], ['B', 'A'])
 

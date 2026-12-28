@@ -3,6 +3,9 @@ storage_dir: ./storage
 providers_file: ./agent/model/providers/providers.yaml
 system_prompt_file: ./prompts/main_agent.md
 child_system_prompt_file: ./prompts/child_agent.md
+memory:
+  enabled: false
+  # prompt_file: ./prompts/memory.md
 approval:
   mode: audit
 context:
